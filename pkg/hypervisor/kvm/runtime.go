@@ -55,7 +55,10 @@ func NewKvmVirtRuntime(podIsoDetector isolation.PodIsolationDetector, logger *lo
 }
 
 func (k *KvmVirtRuntime) AdjustResources(vmi *v1.VirtualMachineInstance, config *v1.KubeVirtConfiguration) error {
-	if !vmitrait.HasVFIO(vmi) && !vmi.IsRealtimeEnabled() && !util.IsSEVVMI(vmi) && !vmitrait.RequiresLockingMemory(vmi) {
+	// libvirt always sets a MEMLOCK limit (HPT and DMA window accounting) on ppc64 KVM guests.
+	// Raise the virtqemud limit first so the QEMU child can lower it without CAP_SYS_RESOURCE.
+	if vmi.Spec.Architecture != "ppc64le" &&
+		!vmitrait.HasVFIO(vmi) && !vmi.IsRealtimeEnabled() && !util.IsSEVVMI(vmi) && !vmitrait.RequiresLockingMemory(vmi) {
 		return nil
 	}
 

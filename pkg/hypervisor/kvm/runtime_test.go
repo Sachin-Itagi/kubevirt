@@ -74,6 +74,14 @@ var _ = Describe("AdjustResources", func() {
 			Expect(runtime.AdjustResources(vmi, config)).To(Succeed())
 		})
 
+		It("should return nil without calling Detect on amd64 when no features require memlock", func() {
+			vmi := libvmi.New(
+				libvmi.WithMemoryRequest("1Gi"),
+				libvmi.WithArchitecture("amd64"),
+			)
+			Expect(runtime.AdjustResources(vmi, config)).To(Succeed())
+		})
+
 		DescribeTable("should call Detect when memlock is required",
 			func(vmi *v1.VirtualMachineInstance) {
 				mockIsolationDetector.EXPECT().Detect(vmi).Return(mockIsolationResult, nil)
@@ -87,6 +95,12 @@ var _ = Describe("AdjustResources", func() {
 
 				Expect(runtime.AdjustResources(vmi, config)).To(Succeed())
 			},
+			Entry("with ppc64le architecture",
+				libvmi.New(
+					libvmi.WithMemoryRequest("1Gi"),
+					libvmi.WithArchitecture("ppc64le"),
+				),
+			),
 			Entry("with VFIO GPU",
 				libvmi.New(
 					libvmi.WithMemoryRequest("1Gi"),

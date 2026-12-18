@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -60,7 +61,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/log"
 
@@ -87,6 +88,7 @@ import (
 	"kubevirt.io/kubevirt/pkg/storage/emptydisk"
 	storagetypes "kubevirt.io/kubevirt/pkg/storage/types"
 	"kubevirt.io/kubevirt/pkg/storage/volumepath"
+	"kubevirt.io/kubevirt/pkg/tpm"
 	"kubevirt.io/kubevirt/pkg/unsafepath"
 	kutil "kubevirt.io/kubevirt/pkg/util"
 	"kubevirt.io/kubevirt/pkg/util/hardware"
@@ -196,11 +198,10 @@ type DomainManager interface {
 	HotplugHostDevices(vmi *v1.VirtualMachineInstance) error
 	InterfacesStatus() []api.InterfaceStatus
 	GetGuestOSInfo() *api.GuestOSInfo
-	Exec(string, string, []string, int32) (string, error)
+	Exec(string, string, []string, int32) (string, string, error)
 	GuestPing(string) error
 	MemoryDump(vmi *v1.VirtualMachineInstance, dumpPath string) error
 	BackupVirtualMachine(*v1.VirtualMachineInstance, *backupv1.BackupOptions) error
-	RedefineCheckpoint(*v1.VirtualMachineInstance, *backupv1.BackupCheckpoint) (checkpointInvalid bool, err error)
 	GetQemuVersion() (string, error)
 	UpdateVCPUs(vmi *v1.VirtualMachineInstance, options *cmdv1.VirtualMachineOptions) error
 	GetSEVInfo() (*v1.SEVPlatformInfo, error)
@@ -211,6 +212,8 @@ type DomainManager interface {
 	GetScreenshot(vmi *v1.VirtualMachineInstance) (*cmdv1.ScreenshotResponse, error)
 	GetGuestAgentVersion() string
 	GetAgentData(dataKey string) (string, error)
+	ExternalSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string, volumes []string) error
+	CommitSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string) error
 }
 
 type diskDriverConfigurator interface {
@@ -258,6 +261,7 @@ type LibvirtDomainManager struct {
 	cpuSetGetter                  func() ([]int, error)
 	imageVolumeFeatureGateEnabled bool
 	firmwareAutoSelectionEnabled  bool
+	arm64SecureBootEnabled        bool
 
 	// Premigration hook server for VMI updates during migration
 	hookServer *premigrationhookserver.PreMigrationHookServer
@@ -321,6 +325,7 @@ func NewLibvirtDomainManager(
 	domainName string,
 	vmStatsCollectorEnabled bool,
 	firmwareAutoSelectionEnabled bool,
+	arm64SecureBootEnabled bool,
 	allowCrossArchEmulation bool,
 	eventSender accesscredentials.EventSender,
 ) (DomainManager, error) {
@@ -341,6 +346,7 @@ func NewLibvirtDomainManager(
 		domainName,
 		vmStatsCollectorEnabled,
 		firmwareAutoSelectionEnabled,
+		arm64SecureBootEnabled,
 		allowCrossArchEmulation,
 		eventSender)
 }
@@ -362,6 +368,7 @@ func newLibvirtDomainManager(
 	domainName string,
 	vmStatsCollectorEnabled bool,
 	firmwareAutoSelectionEnabled bool,
+	arm64SecureBootEnabled bool,
 	allowCrossArchEmulation bool,
 	eventSender accesscredentials.EventSender,
 ) (DomainManager, error) {
@@ -398,6 +405,7 @@ func newLibvirtDomainManager(
 		cpuSetGetter:                  cpuSetGetter,
 		imageVolumeFeatureGateEnabled: imageVolumeEnabled,
 		firmwareAutoSelectionEnabled:  firmwareAutoSelectionEnabled,
+		arm64SecureBootEnabled:        arm64SecureBootEnabled,
 		hookServer:                    hookServer,
 		hypervisorName:                hypervisorName,
 		hypervisorDeviceAvailable:     hypervisorDeviceAvailable,
@@ -442,12 +450,13 @@ func newLibvirtDomainManager(
 		for cmd, ttl := range agentDataCommandTTLs {
 			reCalcFunc := func() (string, error) {
 				data, err := connection.QemuAgentCommand(`{"execute":"`+cmd+`"}`, domainName)
-				if err != nil && isAgentCommandNotSupported(err) {
-					// The guest agent does not implement this command (for
-					// example guest-get-devices on non-Windows guests). Treat it
-					// as an empty successful result so the cache records a
-					// timestamp and does not re-issue the command until the TTL
-					// elapses.
+				if isAgentCommandNotSupported(err) || isAgentCommandFailed(err) {
+					// The guest agent rejected the command, most commonly
+					// because it does not implement it (for example
+					// guest-get-devices on non-Windows guests). Treat it as an
+					// empty successful result so the cache records a timestamp
+					// and does not re-issue the command until the TTL elapses.
+					log.Log.V(4).Infof("QemuAgentCommand %s for %s failed with %v; caching empty result until TTL elapses", cmd, domainName, err)
 					return "", nil
 				}
 				return data, err
@@ -776,7 +785,7 @@ func (l *LibvirtDomainManager) hotPlugHostDevices(vmi *v1.VirtualMachineInstance
 	return nil
 }
 
-func (l *LibvirtDomainManager) Exec(domainName, command string, args []string, timeoutSeconds int32) (string, error) {
+func (l *LibvirtDomainManager) Exec(domainName, command string, args []string, timeoutSeconds int32) (string, string, error) {
 	return agent.GuestExec(l.virConn, domainName, command, args, timeoutSeconds)
 }
 
@@ -929,16 +938,9 @@ func (l *LibvirtDomainManager) generateSomeCloudInitISO(vmi *v1.VirtualMachineIn
 		}
 		var err error
 		if size != 0 {
-			err = cloudinit.GenerateEmptyIso(vmi.Name, vmi.Namespace, cloudInitDataStore, size)
+			err = cloudinit.GenerateIsoPlaceholder(vmi.Name, vmi.Namespace, cloudInitDataStore, size)
 		} else {
-			// ClusterInstancetype will take precedence over a namespaced Instancetype
-			// for setting instance_type in the metadata
-			instancetype := vmi.Annotations[v1.ClusterInstancetypeAnnotation]
-			if instancetype == "" {
-				instancetype = vmi.Annotations[v1.InstancetypeAnnotation]
-			}
-
-			err = cloudinit.GenerateLocalData(vmi, instancetype, cloudInitDataStore)
+			err = cloudinit.GenerateIso(vmi.Name, vmi.Namespace, cloudInitDataStore)
 		}
 		if err != nil {
 			return fmt.Errorf("generating local cloud-init data failed: %v", err)
@@ -1083,7 +1085,321 @@ func (l *LibvirtDomainManager) preStartHook(vmi *v1.VirtualMachineInstance, doma
 	// expand disk image files if they're too small
 	expandDiskImagesOffline(vmi, domain)
 
+	if err := l.storageManager.RecoverOverlays(vmi, domain); err != nil {
+		return domain, err
+	}
+
 	return domain, err
+}
+
+// prepareVMStateLayout sets up the canonical VMState PVC layout and libvirt's ephemeral symlinks.
+func (l *LibvirtDomainManager) prepareVMStateLayout(vmi *v1.VirtualMachineInstance, domain *api.Domain) error {
+	if !kutil.HasDeclarativeVMState(vmi) {
+		return nil
+	}
+	return l.prepareVMStateLayoutAt(log.Log.Object(vmi), vmi, domain,
+		kutil.VMStatePVCMountPath, kutil.PathForSwtpm(vmi), kutil.PathForSwtpmLocalca(vmi))
+}
+
+func (l *LibvirtDomainManager) prepareVMStateLayoutAt(logger *log.FilteredLogger, vmi *v1.VirtualMachineInstance, domain *api.Domain, mountRoot, swtpmRoot, localca string) error {
+	if err := l.normalizeLegacyVMStateLayoutAt(logger, mountRoot); err != nil {
+		return err
+	}
+
+	for _, dir := range []string{
+		kutil.VMStateDirTPM,
+		kutil.VMStateDirSwtpmLocalca,
+		kutil.VMStateDirEFI,
+		kutil.VMStateDirCBT,
+		kutil.VMStateDirMeta,
+	} {
+		if err := os.MkdirAll(filepath.Join(mountRoot, dir), 0755); err != nil {
+			return fmt.Errorf("failed to create VMState directory %q: %v", dir, err)
+		}
+	}
+
+	if err := ensureCBTOwnership(mountRoot, vmi); err != nil {
+		return fmt.Errorf("failed to reconcile VMState CBT ownership: %v", err)
+	}
+
+	if !tpm.HasPersistentDevice(&vmi.Spec) {
+		// Only a persistent TPM needs the symlinks below.
+		return nil
+	}
+
+	// libvirt derives the swtpm path from the domain UUID, so pin it to the firmware UUID.
+	if domain.Spec.UUID == "" && vmi.Spec.Domain.Firmware != nil {
+		domain.Spec.UUID = string(vmi.Spec.Domain.Firmware.UUID)
+	}
+	if domain.Spec.UUID == "" {
+		return fmt.Errorf("cannot set up TPM state symlink: domain UUID is empty")
+	}
+
+	// swtpmRoot/<uuid> -> <mount>/tpm
+	if err := os.MkdirAll(swtpmRoot, 0755); err != nil {
+		return fmt.Errorf("failed to create swtpm root %q: %v", swtpmRoot, err)
+	}
+	if err := ensureVMStateSymlink(filepath.Join(mountRoot, kutil.VMStateDirTPM), filepath.Join(swtpmRoot, domain.Spec.UUID)); err != nil {
+		return fmt.Errorf("failed to create swtpm state symlink: %v", err)
+	}
+
+	// localca -> <mount>/swtpm-localca
+	if err := os.MkdirAll(filepath.Dir(localca), 0755); err != nil {
+		return fmt.Errorf("failed to create swtpm local-CA parent dir: %v", err)
+	}
+	if err := ensureVMStateSymlink(filepath.Join(mountRoot, kutil.VMStateDirSwtpmLocalca), localca); err != nil {
+		return fmt.Errorf("failed to create swtpm local-CA symlink: %v", err)
+	}
+
+	logger.V(4).Infof("prepared declarative VirtualMachineState layout (domain uuid %s)", domain.Spec.UUID)
+	return nil
+}
+
+// Mirrors ownerUIDForVMI in backend-storage.go.
+func vmStateOwnerUID(vmi *v1.VirtualMachineInstance) string {
+	if controllerRef := metav1.GetControllerOf(vmi); controllerRef != nil {
+		return string(controllerRef.UID)
+	}
+	return string(vmi.UID)
+}
+
+// A missing or different owner marker means cbt/ belongs to a different VM, so clear it.
+func ensureCBTOwnership(root string, vmi *v1.VirtualMachineInstance) error {
+	ownerFile := filepath.Join(root, kutil.VMStateDirMeta, kutil.VMStateFileCBTOwner)
+	owner := vmStateOwnerUID(vmi)
+
+	previous, err := os.ReadFile(ownerFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to read CBT owner marker: %v", err)
+	}
+	if err == nil && strings.TrimSpace(string(previous)) == owner {
+		return nil
+	}
+
+	cbtDir := filepath.Join(root, kutil.VMStateDirCBT)
+	entries, err := os.ReadDir(cbtDir)
+	if err != nil {
+		return fmt.Errorf("failed to read cbt directory: %v", err)
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(cbtDir, entry.Name())); err != nil {
+			return fmt.Errorf("failed to clear cbt directory: %v", err)
+		}
+	}
+
+	tmp := ownerFile + ".tmp"
+	if err := os.WriteFile(tmp, []byte(owner+"\n"), 0644); err != nil {
+		return fmt.Errorf("failed to write CBT owner marker: %v", err)
+	}
+	if err := os.Rename(tmp, ownerFile); err != nil {
+		return fmt.Errorf("failed to commit CBT owner marker: %v", err)
+	}
+	return nil
+}
+
+// ensureVMStateSymlink idempotently creates a symlink at link -> target, refusing a non-empty directory.
+func ensureVMStateSymlink(target, link string) error {
+	if fi, err := os.Lstat(link); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			// Already a symlink (idempotent re-run within the same pod).
+			return nil
+		}
+		if fi.IsDir() {
+			entries, err := os.ReadDir(link)
+			if err != nil {
+				return err
+			}
+			if len(entries) != 0 {
+				return fmt.Errorf("refusing to replace non-empty directory %q with a symlink", link)
+			}
+			if err := os.Remove(link); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.Symlink(target, link); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return nil
+}
+
+// legacyTPMUUIDDirRegex matches the legacy per-VM TPM state directory name, <uuid>/tpm2/.
+var legacyTPMUUIDDirRegex = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func (l *LibvirtDomainManager) normalizeLegacyVMStateLayoutAt(logger *log.FilteredLogger, root string) error {
+	// Nothing to do if the PVC is already at or ahead of the current layout version.
+	version, err := readVMStateLayoutVersion(root)
+	if err != nil {
+		return err
+	}
+	if version >= kutil.VMStateLayoutVersion {
+		return nil
+	}
+
+	if err := l.normalizeLegacyTPM(logger, root); err != nil {
+		return err
+	}
+	if err := normalizeLegacyEFI(logger, root); err != nil {
+		return err
+	}
+
+	// Record the version so subsequent boots skip normalization.
+	return writeVMStateLayoutVersion(root, kutil.VMStateLayoutVersion)
+}
+
+// readVMStateLayoutVersion returns the layout version recorded in meta/layout, or 0 if absent.
+func readVMStateLayoutVersion(root string) (int, error) {
+	data, err := os.ReadFile(filepath.Join(root, kutil.VMStateDirMeta, kutil.VMStateFileLayout))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to read VMState layout marker: %v", err)
+	}
+	version, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse VMState layout marker %q: %v", string(data), err)
+	}
+	return version, nil
+}
+
+func writeVMStateLayoutVersion(root string, version int) error {
+	metaDir := filepath.Join(root, kutil.VMStateDirMeta)
+	if err := os.MkdirAll(metaDir, 0755); err != nil {
+		return fmt.Errorf("failed to create VMState meta directory: %v", err)
+	}
+	marker := filepath.Join(metaDir, kutil.VMStateFileLayout)
+	tmp := marker + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(version)+"\n"), 0644); err != nil {
+		return fmt.Errorf("failed to write VMState layout marker: %v", err)
+	}
+	if err := os.Rename(tmp, marker); err != nil {
+		return fmt.Errorf("failed to commit VMState layout marker: %v", err)
+	}
+	return nil
+}
+
+// normalizeLegacyTPM renames a legacy swtpm/<uuid> TPM dir to tpm/, via a crash-recoverable staged rename.
+func (l *LibvirtDomainManager) normalizeLegacyTPM(logger *log.FilteredLogger, root string) error {
+	tpmCanonical := filepath.Join(root, kutil.VMStateDirTPM)
+	if exists, err := pathExists(tpmCanonical); err != nil {
+		return fmt.Errorf("failed to stat canonical TPM directory: %v", err)
+	} else if exists {
+		return nil
+	}
+
+	// Finish a rename interrupted by a crash: promote a leftover staged directory to tpm/.
+	migrating := tpmCanonical + ".migrating"
+	if exists, err := pathExists(migrating); err != nil {
+		return fmt.Errorf("failed to stat staged TPM directory: %v", err)
+	} else if exists {
+		if err := os.Rename(migrating, tpmCanonical); err != nil {
+			return fmt.Errorf("failed to recover staged legacy TPM directory: %v", err)
+		}
+		logger.Info("recovered staged legacy TPM directory to canonical tpm/")
+		return nil
+	}
+
+	uuidDirs, err := findLegacyTPMUUIDDirs(root)
+	if err != nil {
+		return err
+	}
+	switch len(uuidDirs) {
+	case 0:
+		// EFI-only or fresh PVC: nothing to migrate.
+		return nil
+	case 1:
+		legacyTPMDir := filepath.Join(root, kutil.VMStateDirSwtpmLegacy, uuidDirs[0])
+		if err := os.Rename(legacyTPMDir, migrating); err != nil {
+			return fmt.Errorf("failed to stage legacy TPM directory: %v", err)
+		}
+		if err := os.Rename(migrating, tpmCanonical); err != nil {
+			return fmt.Errorf("failed to promote legacy TPM directory: %v", err)
+		}
+		logger.Infof("normalized legacy TPM state directory %q to canonical tpm/", uuidDirs[0])
+		return nil
+	default:
+		// Can't tell which UUID directory is the real one, so leave them in place and start fresh.
+		logger.Warningf("found multiple legacy TPM UUID directories %v in the VMState PVC; cannot determine which to adopt, starting from fresh TPM state and leaving them in place", uuidDirs)
+		return nil
+	}
+}
+
+// normalizeLegacyEFI moves a legacy nvram/<vmname>_VARS.fd file to efi/efi_vars.fd.
+func normalizeLegacyEFI(logger *log.FilteredLogger, root string) error {
+	efiCanonical := filepath.Join(root, kutil.VMStateDirEFI, kutil.VMStateEFIVarsFile)
+	if exists, err := pathExists(efiCanonical); err != nil {
+		return fmt.Errorf("failed to stat canonical EFI vars file: %v", err)
+	} else if exists {
+		return nil
+	}
+
+	legacyVars, err := findLegacyNVRAMVarsFile(root)
+	if err != nil {
+		return err
+	}
+	if legacyVars == "" {
+		return nil
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, kutil.VMStateDirEFI), 0755); err != nil {
+		return fmt.Errorf("failed to create canonical efi directory: %v", err)
+	}
+	if err := os.Rename(legacyVars, efiCanonical); err != nil {
+		return fmt.Errorf("failed to normalize legacy EFI vars file: %v", err)
+	}
+	logger.Infof("normalized legacy EFI vars file %q to canonical efi/efi_vars.fd", legacyVars)
+	return nil
+}
+
+// findLegacyTPMUUIDDirs returns the UUID-named subdirectories under the legacy swtpm/ directory.
+func findLegacyTPMUUIDDirs(root string) ([]string, error) {
+	swtpmDir := filepath.Join(root, kutil.VMStateDirSwtpmLegacy)
+	entries, err := os.ReadDir(swtpmDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read legacy swtpm directory: %v", err)
+	}
+	var dirs []string
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == "lost+found" {
+			continue
+		}
+		if legacyTPMUUIDDirRegex.MatchString(e.Name()) {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	return dirs, nil
+}
+
+func findLegacyNVRAMVarsFile(root string) (string, error) {
+	nvramDir := filepath.Join(root, kutil.VMStateDirNVRAMLegacy)
+	entries, err := os.ReadDir(nvramDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to read legacy nvram directory: %v", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), "_VARS.fd") {
+			return filepath.Join(nvramDir, e.Name()), nil
+		}
+	}
+	return "", nil
+}
+
+// pathExists reports whether path exists, telling a real absence apart from a stat error.
+func pathExists(path string) (bool, error) {
+	if _, err := os.Stat(path); err == nil {
+		return true, nil
+	} else if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else {
+		return false, err
+	}
 }
 
 func isPVCBacked(volumeName string, vmi *v1.VirtualMachineInstance) bool {
@@ -1329,7 +1645,8 @@ func (l *LibvirtDomainManager) generateConverterContext(vmi *v1.VirtualMachineIn
 			vmType = efi.TDX
 		}
 
-		if secureBoot && vmType == efi.None && l.firmwareAutoSelectionEnabled {
+		if secureBoot && vmType == efi.None && l.firmwareAutoSelectionEnabled &&
+			(vmi.Spec.Architecture != "arm64" || l.arm64SecureBootEnabled) {
 			log.Log.V(4).Infof("Using firmware auto-selection for EFI Secure Boot")
 			efiConf = &convertertypes.EFIConfiguration{
 				SecureLoader:              true,
@@ -1367,9 +1684,6 @@ func (l *LibvirtDomainManager) generateConverterContext(vmi *v1.VirtualMachineIn
 		EFIConfiguration:          efiConf,
 		PermanentVolumes:          permanentVolumes,
 		EphemeraldiskCreator:      l.ephemeralDiskCreator,
-		UseLaunchSecuritySEV:      kutil.IsSEVVMI(vmi), // Return true whenever SEV/ES/SNP is set
-		UseLaunchSecurityTDX:      kutil.IsTDXVMI(vmi),
-		UseLaunchSecurityPV:       kutil.IsSecureExecutionVMI(vmi),
 		FreePageReporting:         isFreePageReportingEnabled(false, vmi),
 		SerialConsoleLog:          isSerialConsoleLogEnabled(false, vmi),
 		HypervisorName:            l.hypervisorName,
@@ -1500,6 +1814,12 @@ func (l *LibvirtDomainManager) SyncVMI(vmi *v1.VirtualMachineInstance, allowEmul
 		return nil, err
 	}
 
+	// Must run before ApplyChangedBlockTracking, which could otherwise wipe cbt/ after overlay creation.
+	if err := l.prepareVMStateLayout(vmi, domain); err != nil {
+		logger.Reason(err).Error("failed to prepare VMState layout")
+		return nil, err
+	}
+
 	if cbt.HasCBTStateEnabled(vmi.Status.ChangedBlockTracking) {
 		if err := storage.ApplyChangedBlockTracking(vmi, c); err != nil {
 			logger.Reason(err).Error("failed to apply CBT")
@@ -1520,7 +1840,7 @@ func (l *LibvirtDomainManager) SyncVMI(vmi *v1.VirtualMachineInstance, allowEmul
 		return nil, err
 	}
 	defer dom.Free()
-	domState, _, err := dom.GetState()
+	domState, reason, err := dom.GetState()
 	if err != nil {
 		logger.Reason(err).Error(failedGetDomainState)
 		return nil, err
@@ -1549,6 +1869,10 @@ func (l *LibvirtDomainManager) SyncVMI(vmi *v1.VirtualMachineInstance, allowEmul
 			return nil, err
 		}
 	case cli.IsPaused(domState) && !l.paused.contains(vmi.UID):
+		if util.ConvReason(domState, reason) == api.ReasonPausedUser && storage.OverlaysCommitting(l.metadataCache) {
+			// The commit worker owns this pause and will release it.
+			break
+		}
 		// TODO: if state change reason indicates a system error, we could try something smarter
 		if err := dom.Resume(); err != nil {
 			logger.Reason(err).Error("unpausing the VirtualMachineInstance failed.")
@@ -1625,7 +1949,7 @@ func (l *LibvirtDomainManager) syncDisks(
 			logger.Reason(err).Error("deleting CBT overlay")
 			return err
 		}
-		err = dom.DetachDeviceFlags(strings.ToLower(string(detachBytes)), affectDeviceLiveAndConfigLibvirtFlags)
+		err = dom.DetachDeviceFlags(string(detachBytes), affectDeviceLiveAndConfigLibvirtFlags)
 		if err != nil {
 			logger.Reason(err).Error("detaching device")
 			return err
@@ -1654,7 +1978,7 @@ func (l *LibvirtDomainManager) syncDisks(
 			logger.Reason(err).Error("marshalling attached disk failed")
 			return err
 		}
-		err = dom.AttachDeviceFlags(strings.ToLower(string(attachBytes)), affectDeviceLiveAndConfigLibvirtFlags)
+		err = dom.AttachDeviceFlags(string(attachBytes), affectDeviceLiveAndConfigLibvirtFlags)
 		if err != nil {
 			logger.Reason(err).Error("attaching device")
 			return err
@@ -1682,14 +2006,17 @@ func (l *LibvirtDomainManager) syncDisks(
 			return err
 		}
 
-		err = dom.UpdateDeviceFlags(strings.ToLower(string(updateBytes)), affectDeviceLiveAndConfigLibvirtFlags)
+		err = dom.UpdateDeviceFlags(string(updateBytes), affectDeviceLiveAndConfigLibvirtFlags)
 		if err != nil {
 			logger.Reason(err).Error("updating device")
 			return err
 		}
 	}
 
-	l.expandDisksOnline(dom, domain, vmi)
+	// An overlaid disk expands against the scratch volume, not the base image.
+	if !storage.OverlaysActive(l.metadataCache) {
+		l.expandDisksOnline(dom, domain, vmi)
+	}
 
 	return nil
 }
@@ -1721,6 +2048,7 @@ func (l *LibvirtDomainManager) startDomain(
 	if vmi.ShouldStartPaused() {
 		l.paused.add(vmi.UID)
 	}
+	l.storageManager.CommitRecoveredOverlays(vmi)
 	return nil
 }
 
@@ -2271,6 +2599,9 @@ func (l *LibvirtDomainManager) SignalShutdownVMI(vmi *v1.VirtualMachineInstance)
 	}
 
 	if domState == libvirt.DOMAIN_RUNNING || domState == libvirt.DOMAIN_PAUSED {
+		if l.storageManager.CommitOverlaysBeforeShutdown(vmi) {
+			return nil
+		}
 		err = dom.ShutdownFlags(libvirt.DOMAIN_SHUTDOWN_DEFAULT)
 		if err != nil {
 			log.Log.Object(vmi).Reason(err).Error("Signalling graceful shutdown failed.")
@@ -3135,8 +3466,12 @@ func (l *LibvirtDomainManager) BackupVirtualMachine(vmi *v1.VirtualMachineInstan
 	}
 }
 
-func (l *LibvirtDomainManager) RedefineCheckpoint(vmi *v1.VirtualMachineInstance, checkpoint *backupv1.BackupCheckpoint) (checkpointInvalid bool, err error) {
-	return l.storageManager.RedefineCheckpoint(vmi, checkpoint)
+func (l *LibvirtDomainManager) ExternalSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string, volumes []string) error {
+	return l.storageManager.ExternalSnapshot(vmi, overlayDir, volumes)
+}
+
+func (l *LibvirtDomainManager) CommitSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string) error {
+	return l.storageManager.CommitSnapshot(vmi, overlayDir)
 }
 
 func AgentDataCommandTTLKeys() []string {
@@ -3148,14 +3483,26 @@ func AgentDataCommandTTLKeys() []string {
 }
 
 func isAgentCommandNotSupported(err error) bool {
+	return hasLibvirtErrorCode(err,
+		libvirt.ERR_ARGUMENT_UNSUPPORTED,
+		libvirt.ERR_OPERATION_UNSUPPORTED,
+		libvirt.ERR_NO_SUPPORT,
+	)
+}
+
+// isAgentCommandFailed detects VIR_ERR_AGENT_COMMAND_FAILED, which libvirt
+// returns whenever the guest agent rejects a command
+func isAgentCommandFailed(err error) bool {
+	return hasLibvirtErrorCode(err, libvirt.ERR_AGENT_COMMAND_FAILED)
+}
+
+func hasLibvirtErrorCode(err error, codes ...libvirt.ErrorNumber) bool {
 	var libvirtErr libvirt.Error
 	if !errors.As(err, &libvirtErr) {
 		return false
 	}
 
-	return libvirtErr.Code == libvirt.ERR_ARGUMENT_UNSUPPORTED ||
-		libvirtErr.Code == libvirt.ERR_OPERATION_UNSUPPORTED ||
-		libvirtErr.Code == libvirt.ERR_NO_SUPPORT
+	return slices.Contains(codes, libvirtErr.Code)
 }
 
 func selectEFIEnvironment(hostEFI *efi.EFIEnvironment, ovmfPath string, allowCrossArchEmulation bool, guestArch string) *efi.EFIEnvironment {

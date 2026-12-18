@@ -21,6 +21,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand"
@@ -45,12 +46,10 @@ import (
 	"kubevirt.io/client-go/log"
 	"kubevirt.io/client-go/precond"
 
-	drautil "kubevirt.io/kubevirt/pkg/dra"
-	"kubevirt.io/kubevirt/pkg/hypervisor"
-	"kubevirt.io/kubevirt/pkg/pointer"
-
 	"kubevirt.io/kubevirt/pkg/apimachinery"
+	drautil "kubevirt.io/kubevirt/pkg/dra"
 	"kubevirt.io/kubevirt/pkg/hooks"
+	"kubevirt.io/kubevirt/pkg/hypervisor"
 	"kubevirt.io/kubevirt/pkg/network/downwardapi"
 	"kubevirt.io/kubevirt/pkg/network/istio"
 	"kubevirt.io/kubevirt/pkg/network/vmispec"
@@ -317,9 +316,7 @@ func sysprepVolumeSource(sysprepVolume v1.SysprepSource) (k8sv1.VolumeSource, er
 	} else if sysprepVolume.ConfigMap != nil {
 		return k8sv1.VolumeSource{
 			ConfigMap: &k8sv1.ConfigMapVolumeSource{
-				LocalObjectReference: k8sv1.LocalObjectReference{
-					Name: sysprepVolume.ConfigMap.Name,
-				},
+				Name: sysprepVolume.ConfigMap.Name,
 			},
 		}, nil
 	}
@@ -332,6 +329,26 @@ func (t *TemplateService) GetLauncherImage() string {
 	return t.launcherImage
 }
 
+// ErrCPUsFromDRANotMigratable reports a VMI that cannot be live migrated because its CPUs come
+// from a DRA ResourceClaim. That claim belongs to the VMI, is allocated on the node its source pod
+// landed on, and the CPU DRA driver will not share it between pods, so no target pod can ever run
+// the VM.
+var ErrCPUsFromDRANotMigratable = errors.New("VMIs with DRA-provisioned CPUs cannot be live migrated")
+
+// launcherPodRole says what a launcher pod is being rendered for, which is what decides whether it
+// takes its CPUs from DRA.
+type launcherPodRole int
+
+const (
+	// launcherPodVM runs the VM.
+	launcherPodVM launcherPodRole = iota
+	// launcherPodTemporary stands in for the VM long enough to bind a WaitForFirstConsumer
+	// volume, and never starts it.
+	launcherPodTemporary
+	// launcherPodMigrationTarget receives a live migrating VM.
+	launcherPodMigrationTarget
+)
+
 func (t *TemplateService) RenderLaunchManifestNoVm(vmi *v1.VirtualMachineInstance) (*k8sv1.Pod, error) {
 	backendStoragePVCName := ""
 	if backendstorage.IsBackendStorageNeeded(vmi) {
@@ -342,10 +359,14 @@ func (t *TemplateService) RenderLaunchManifestNoVm(vmi *v1.VirtualMachineInstanc
 		backendStoragePVCName = backendStoragePVC.Name
 	}
 	memoryOverhead := CalculateMemoryOverhead(t.clusterConfig, vmi, t.launcherHypervisorResources, t.memoryOverheadCalculators...)
-	return t.renderLaunchManifest(vmi, nil, backendStoragePVCName, true, memoryOverhead)
+	return t.renderLaunchManifest(vmi, nil, backendStoragePVCName, launcherPodTemporary, memoryOverhead)
 }
 
 func (t *TemplateService) RenderMigrationManifest(vmi *v1.VirtualMachineInstance, migration *v1.VirtualMachineInstanceMigration, sourcePod *k8sv1.Pod) (*k8sv1.Pod, error) {
+	if drautil.PodCPUsFromDRA(sourcePod) {
+		return nil, ErrCPUsFromDRANotMigratable
+	}
+
 	reproducibleImageIDs, err := containerdisk.ExtractImageIDsFromSourcePod(vmi, sourcePod, t.clusterConfig.IsFeatureGateEnabled(featuregate.ImageVolume))
 	if err != nil {
 		return nil, fmt.Errorf("can not proceed with the migration when no reproducible image digest can be detected: %v", err)
@@ -359,7 +380,7 @@ func (t *TemplateService) RenderMigrationManifest(vmi *v1.VirtualMachineInstance
 		backendStoragePVCName = backendStoragePVC.Name
 	}
 	memoryOverhead := CalculateMemoryOverhead(t.clusterConfig, vmi, t.launcherHypervisorResources, t.memoryOverheadCalculators...)
-	targetPod, err := t.renderLaunchManifest(vmi, reproducibleImageIDs, backendStoragePVCName, false, memoryOverhead)
+	targetPod, err := t.renderLaunchManifest(vmi, reproducibleImageIDs, backendStoragePVCName, launcherPodMigrationTarget, memoryOverhead)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +398,7 @@ func (t *TemplateService) RenderLaunchManifest(vmi *v1.VirtualMachineInstance) (
 		backendStoragePVCName = backendStoragePVC.Name
 	}
 	memoryOverhead := CalculateMemoryOverhead(t.clusterConfig, vmi, t.launcherHypervisorResources, t.memoryOverheadCalculators...)
-	return t.renderLaunchManifest(vmi, nil, backendStoragePVCName, false, memoryOverhead)
+	return t.renderLaunchManifest(vmi, nil, backendStoragePVCName, launcherPodVM, memoryOverhead)
 }
 
 func generateQemuTimeoutWithJitter(qemuTimeoutBaseSeconds int) string {
@@ -391,13 +412,13 @@ func computePodSecurityContext(vmi *v1.VirtualMachineInstance, seccomp *k8sv1.Se
 
 	// virtiofs container will run unprivileged even if the pod runs as root,
 	// so we need to allow the NonRootUID for virtiofsd to be able to write into the PVC
-	psc.FSGroup = pointer.P(int64(util.NonRootUID))
+	psc.FSGroup = new(int64(util.NonRootUID))
 
 	if vmitrait.IsNonRoot(vmi) {
 		nonRootUser := int64(util.NonRootUID)
 		psc.RunAsUser = &nonRootUser
 		psc.RunAsGroup = &nonRootUser
-		psc.RunAsNonRoot = pointer.P(true)
+		psc.RunAsNonRoot = new(true)
 	} else {
 		rootUser := int64(util.RootUser)
 		psc.RunAsUser = &rootUser
@@ -407,10 +428,18 @@ func computePodSecurityContext(vmi *v1.VirtualMachineInstance, seccomp *k8sv1.Se
 	return psc
 }
 
-func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, imageIDs map[string]string, backendStoragePVCName string, tempPod bool, memoryOverhead resource.Quantity) (*k8sv1.Pod, error) {
+func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, imageIDs map[string]string, backendStoragePVCName string, role launcherPodRole, memoryOverhead resource.Quantity) (*k8sv1.Pod, error) {
 	precond.MustNotBeNil(vmi)
 	domain := precond.MustNotBeEmpty(vmi.GetObjectMeta().GetName())
 	namespace := precond.MustNotBeEmpty(vmi.GetObjectMeta().GetNamespace())
+
+	// The pod that runs the VM and the WaitForFirstConsumer temporary pod both reference the VMI's
+	// CPU ResourceClaim.
+	// migration target cannot share the claim with the source pod, so it keeps taking its CPUs
+	// from kubelet's CPU manager. Everything below reads this one value: kubelet rejects a
+	// container that claims a name pod.spec.resourceClaims does not declare, and a pod on the DRA
+	// path must not also be pinned to a cpumanager node.
+	cpusFromDRA := role != launcherPodMigrationTarget && drautil.CPUsFromDRA(vmi, t.clusterConfig.IsFeatureGateEnabled(featuregate.CPUsWithDRAGate))
 
 	var userId int64 = util.RootUser
 
@@ -439,7 +468,7 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 		})
 	}
 
-	resourceRenderer, err := t.newResourceRenderer(vmi, memoryOverhead)
+	resourceRenderer, err := t.newResourceRenderer(vmi, memoryOverhead, cpusFromDRA)
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +487,7 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 
 	var command []string
 	var args []string
-	if tempPod {
+	if role == launcherPodTemporary {
 		logger := log.DefaultLogger()
 		logger.Infof("RUNNING doppleganger pod for %s", vmi.Name)
 		command = []string{"/bin/bash"}
@@ -493,6 +522,9 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 		}
 		if t.clusterConfig.IsFeatureGateEnabled(featuregate.FirmwareAutoSelection) {
 			args = append(args, "--firmware-auto-selection")
+		}
+		if t.clusterConfig.IsFeatureGateEnabled(featuregate.ARM64SecureBoot) {
+			args = append(args, "--arm64-secure-boot")
 		}
 		if customDebugFilters, exists := vmi.Annotations[v1.CustomLibvirtLogFiltersAnnotation]; exists {
 			log.Log.Object(vmi).Infof("Applying custom debug filters for vmi %s: %s", vmi.Name, customDebugFilters)
@@ -589,8 +621,8 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 			}
 			volumeSource := k8sv1.VolumeSource{
 				ConfigMap: &k8sv1.ConfigMapVolumeSource{
-					LocalObjectReference: k8sv1.LocalObjectReference{Name: cm.Name},
-					DefaultMode:          pointer.P(int32(0755)),
+					Name:        cm.Name,
+					DefaultMode: new(int32(0755)),
 				},
 			}
 			vol := k8sv1.Volume{
@@ -625,7 +657,7 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 	if err != nil {
 		return nil, err
 	}
-	if tempPod {
+	if role == launcherPodTemporary {
 		// mark pod as temp - only used for provisioning
 		podAnnotations[v1.EphemeralProvisioningObject] = "true"
 	}
@@ -726,14 +758,13 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 		}
 
 	}
+
 	pod := k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "virt-launcher-" + domain + "-",
-			Labels:       podLabels(vmi, hostName),
-			Annotations:  podAnnotations,
-			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind),
-			},
+		GenerateName: "virt-launcher-" + domain + "-",
+		Labels:       podLabels(vmi, hostName),
+		Annotations:  podAnnotations,
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind),
 		},
 		Spec: k8sv1.PodSpec{
 			Hostname:                      hostName,
@@ -743,7 +774,7 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 			RestartPolicy:                 k8sv1.RestartPolicyNever,
 			Containers:                    containers,
 			InitContainers:                initContainers,
-			NodeSelector:                  t.newNodeSelectorRenderer(vmi).Render(),
+			NodeSelector:                  t.newNodeSelectorRenderer(vmi, cpusFromDRA).Render(),
 			Volumes:                       volumeRenderer.Volumes(),
 			ImagePullSecrets:              imagePullSecrets,
 			DNSConfig:                     vmi.Spec.DNSConfig,
@@ -753,7 +784,7 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 			SchedulerName:                 vmi.Spec.SchedulerName,
 			Tolerations:                   vmi.Spec.Tolerations,
 			TopologySpreadConstraints:     vmi.Spec.TopologySpreadConstraints,
-			ResourceClaims:                drautil.ToPodResourceClaims(vmi.Spec.ResourceClaims),
+			ResourceClaims:                drautil.PodResourceClaimsForVMI(vmi, cpusFromDRA),
 		},
 	}
 
@@ -808,9 +839,9 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 	return &pod, nil
 }
 
-func (t *TemplateService) newNodeSelectorRenderer(vmi *v1.VirtualMachineInstance) *NodeSelectorRenderer {
+func (t *TemplateService) newNodeSelectorRenderer(vmi *v1.VirtualMachineInstance, cpusFromDRA bool) *NodeSelectorRenderer {
 	var opts []NodeSelectorRendererOption
-	if vmi.IsCPUDedicated() {
+	if vmi.IsCPUDedicated() && !cpusFromDRA {
 		opts = append(opts, WithDedicatedCPU())
 	}
 	if t.clusterConfig.IsFeatureGateEnabled(featuregate.HypervStrictCheckGate) {
@@ -1021,7 +1052,7 @@ func (t *TemplateService) newVolumeRenderer(vmi *v1.VirtualMachineInstance, imag
 	return volumeRenderer, nil
 }
 
-func (t *TemplateService) newResourceRenderer(vmi *v1.VirtualMachineInstance, memoryOverhead resource.Quantity) (*ResourceRenderer, error) {
+func (t *TemplateService) newResourceRenderer(vmi *v1.VirtualMachineInstance, memoryOverhead resource.Quantity, cpusFromDRA bool) (*ResourceRenderer, error) {
 	vmiResources := vmi.Spec.Domain.Resources
 	hypervisorResource := ConstructHypervisorResourceName(t.launcherHypervisorResources)
 	baseOptions := []ResourceRendererOption{
@@ -1033,7 +1064,7 @@ func (t *TemplateService) newResourceRenderer(vmi *v1.VirtualMachineInstance, me
 		return nil, err
 	}
 
-	options := append(baseOptions, t.VMIResourcePredicates(vmi, memoryOverhead).Apply()...)
+	options := append(baseOptions, t.VMIResourcePredicates(vmi, memoryOverhead, cpusFromDRA).Apply()...)
 	return NewResourceRenderer(vmiResources.Limits, vmiResources.Requests, options...), nil
 }
 
@@ -1090,22 +1121,20 @@ func (t *TemplateService) RenderHotplugAttachmentPodTemplate(volumes []*v1.Volum
 	tolerations = slices.Compact(tolerations)
 
 	pod := &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "hp-volume-",
-			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(ownerPod, schema.GroupVersionKind{
-					Group:   k8sv1.SchemeGroupVersion.Group,
-					Version: k8sv1.SchemeGroupVersion.Version,
-					Kind:    "Pod",
-				}),
-			},
-			Labels: map[string]string{
-				v1.AppLabel: hotplugDisk,
-			},
-			Annotations: map[string]string{
-				v1.OwnerVMINameAnnotation: vmi.Name,
-				v1.OwnerVMIUIDAnnotation:  string(vmi.UID),
-			},
+		GenerateName: "hp-volume-",
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(ownerPod, schema.GroupVersionKind{
+				Group:   k8sv1.SchemeGroupVersion.Group,
+				Version: k8sv1.SchemeGroupVersion.Version,
+				Kind:    "Pod",
+			}),
+		},
+		Labels: map[string]string{
+			v1.AppLabel: hotplugDisk,
+		},
+		Annotations: map[string]string{
+			v1.OwnerVMINameAnnotation: vmi.Name,
+			v1.OwnerVMIUIDAnnotation:  string(vmi.UID),
 		},
 		Spec: k8sv1.PodSpec{
 			Containers: []k8sv1.Container{
@@ -1115,8 +1144,8 @@ func (t *TemplateService) RenderHotplugAttachmentPodTemplate(volumes []*v1.Volum
 					Command:   command,
 					Resources: hotplugContainerResourceRequirementsForVMI(t.clusterConfig),
 					SecurityContext: &k8sv1.SecurityContext{
-						AllowPrivilegeEscalation: pointer.P(false),
-						RunAsNonRoot:             pointer.P(true),
+						AllowPrivilegeEscalation: new(false),
+						RunAsNonRoot:             new(true),
 						RunAsUser:                &runUser,
 						SeccompProfile: &k8sv1.SeccompProfile{
 							Type: k8sv1.SeccompProfileTypeRuntimeDefault,
@@ -1189,10 +1218,8 @@ func (t *TemplateService) RenderHotplugAttachmentPodTemplate(volumes []*v1.Volum
 		skipMount := !types.IsUtilityVolume(vmi, volume.Name) && (phase == v1.VolumeReady || phase == v1.HotplugVolumeMounted)
 		pod.Spec.Volumes = append(pod.Spec.Volumes, k8sv1.Volume{
 			Name: volume.Name,
-			VolumeSource: k8sv1.VolumeSource{
-				PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: claimName,
-				},
+			PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
+				ClaimName: claimName,
 			},
 		})
 		pvc := claimMap[volume.Name]
@@ -1243,20 +1270,18 @@ func (t *TemplateService) RenderHotplugAttachmentTriggerPodTemplate(volume *v1.V
 	copy(tmpTolerations, ownerPod.Spec.Tolerations)
 
 	pod := &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "hp-volume-",
-			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(ownerPod, schema.GroupVersionKind{
-					Group:   k8sv1.SchemeGroupVersion.Group,
-					Version: k8sv1.SchemeGroupVersion.Version,
-					Kind:    "Pod",
-				}),
-			},
-			Labels: map[string]string{
-				v1.AppLabel: hotplugDisk,
-			},
-			Annotations: annotationsList,
+		GenerateName: "hp-volume-",
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(ownerPod, schema.GroupVersionKind{
+				Group:   k8sv1.SchemeGroupVersion.Group,
+				Version: k8sv1.SchemeGroupVersion.Version,
+				Kind:    "Pod",
+			}),
 		},
+		Labels: map[string]string{
+			v1.AppLabel: hotplugDisk,
+		},
+		Annotations: annotationsList,
 		Spec: k8sv1.PodSpec{
 			Containers: []k8sv1.Container{
 				{
@@ -1265,8 +1290,8 @@ func (t *TemplateService) RenderHotplugAttachmentTriggerPodTemplate(volume *v1.V
 					Command:   command,
 					Resources: hotplugContainerResourceRequirementsForVMI(t.clusterConfig),
 					SecurityContext: &k8sv1.SecurityContext{
-						AllowPrivilegeEscalation: pointer.P(false),
-						RunAsNonRoot:             pointer.P(true),
+						AllowPrivilegeEscalation: new(false),
+						RunAsNonRoot:             new(true),
 						RunAsUser:                &runUser,
 						SeccompProfile: &k8sv1.SeccompProfile{
 							Type: k8sv1.SeccompProfileTypeRuntimeDefault,
@@ -1303,11 +1328,9 @@ func (t *TemplateService) RenderHotplugAttachmentTriggerPodTemplate(volume *v1.V
 			Volumes: []k8sv1.Volume{
 				{
 					Name: volume.Name,
-					VolumeSource: k8sv1.VolumeSource{
-						PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: pvcName,
-							ReadOnly:  false,
-						},
+					PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
+						ClaimName: pvcName,
+						ReadOnly:  false,
 					},
 				},
 				emptyDirVolume(hotplugDisks),
@@ -1342,21 +1365,19 @@ func (t *TemplateService) RenderHotplugAttachmentTriggerPodTemplate(volume *v1.V
 
 func (t *TemplateService) RenderExporterManifest(vmExport *exportv1.VirtualMachineExport, namePrefix string) *k8sv1.Pod {
 	exporterPod := &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			// Use of DNS1035LabelMaxLength here to align with
-			// VMExportController{}.getExportPodName
-			Name:      naming.GetName(namePrefix, vmExport.Name, validation.DNS1035LabelMaxLength),
-			Namespace: vmExport.Namespace,
-			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(vmExport, schema.GroupVersionKind{
-					Group:   exportv1.SchemeGroupVersion.Group,
-					Version: exportv1.SchemeGroupVersion.Version,
-					Kind:    "VirtualMachineExport",
-				}),
-			},
-			Labels: map[string]string{
-				v1.AppLabel: virtExporter,
-			},
+		// Use of DNS1035LabelMaxLength here to align with
+		// VMExportController{}.getExportPodName
+		Name:      naming.GetName(namePrefix, vmExport.Name, validation.DNS1035LabelMaxLength),
+		Namespace: vmExport.Namespace,
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(vmExport, schema.GroupVersionKind{
+				Group:   exportv1.SchemeGroupVersion.Group,
+				Version: exportv1.SchemeGroupVersion.Version,
+				Kind:    "VirtualMachineExport",
+			}),
+		},
+		Labels: map[string]string{
+			v1.AppLabel: virtExporter,
 		},
 		Spec: k8sv1.PodSpec{
 			RestartPolicy: k8sv1.RestartPolicyNever,
@@ -1376,7 +1397,7 @@ func (t *TemplateService) RenderExporterManifest(vmExport *exportv1.VirtualMachi
 						},
 					},
 					SecurityContext: &k8sv1.SecurityContext{
-						AllowPrivilegeEscalation: pointer.P(false),
+						AllowPrivilegeEscalation: new(false),
 						Capabilities:             &k8sv1.Capabilities{Drop: []k8sv1.Capability{"ALL"}},
 					},
 					Resources: vmExportContainerResourceRequirements(t.clusterConfig),
@@ -1388,10 +1409,8 @@ func (t *TemplateService) RenderExporterManifest(vmExport *exportv1.VirtualMachi
 }
 
 func appendUniqueImagePullSecret(secrets []k8sv1.LocalObjectReference, newsecret k8sv1.LocalObjectReference) []k8sv1.LocalObjectReference {
-	for _, oldsecret := range secrets {
-		if oldsecret == newsecret {
-			return secrets
-		}
+	if slices.Contains(secrets, newsecret) {
+		return secrets
 	}
 	return append(secrets, newsecret)
 }
@@ -1461,11 +1480,9 @@ func copyProbe(probe *v1.Probe) *k8sv1.Probe {
 		PeriodSeconds:       probe.PeriodSeconds,
 		SuccessThreshold:    probe.SuccessThreshold,
 		FailureThreshold:    probe.FailureThreshold,
-		ProbeHandler: k8sv1.ProbeHandler{
-			Exec:      probe.Exec,
-			HTTPGet:   probe.HTTPGet,
-			TCPSocket: probe.TCPSocket,
-		},
+		Exec:                probe.Exec,
+		HTTPGet:             probe.HTTPGet,
+		TCPSocket:           probe.TCPSocket,
 	}
 }
 
@@ -1639,21 +1656,14 @@ func (t *TemplateService) doesVMIRequireAutoCPULimits(vmi *v1.VirtualMachineInst
 	return false
 }
 
-func (t *TemplateService) VMIResourcePredicates(vmi *v1.VirtualMachineInstance, memoryOverhead resource.Quantity) VMIResourcePredicates {
+func (t *TemplateService) VMIResourcePredicates(vmi *v1.VirtualMachineInstance, memoryOverhead resource.Quantity, cpusFromDRA bool) VMIResourcePredicates {
 	withCPULimits := t.doesVMIRequireAutoCPULimits(vmi)
-	additionalCPUs := uint32(0)
-	if vmi.Spec.Domain.IOThreadsPolicy != nil &&
-		*vmi.Spec.Domain.IOThreadsPolicy == v1.IOThreadsPolicySupplementalPool &&
-		vmi.Spec.Domain.IOThreads != nil &&
-		vmi.Spec.Domain.IOThreads.SupplementalPoolThreadCount != nil {
-		additionalCPUs = *vmi.Spec.Domain.IOThreads.SupplementalPoolThreadCount
-	}
 	return VMIResourcePredicates{
 		vmi: vmi,
 		resourceRules: []VMIResourceRule{
 			// Run overcommit first to avoid overcommitting overhead memory
 			NewVMIResourceRule(emptyMemoryRequest, WithMemoryRequests(vmi, t.clusterConfig.GetMemoryOvercommit())),
-			NewVMIResourceRule(doesVMIRequireDedicatedCPU, WithCPUPinning(vmi, vmi.Annotations, additionalCPUs)),
+			NewVMIResourceRule(doesVMIRequireDedicatedCPU, WithCPUPinning(vmi)),
 			NewVMIResourceRule(not(doesVMIRequireDedicatedCPU), WithoutDedicatedCPU(vmi, t.clusterConfig.GetCPUAllocationRatio(), withCPULimits)),
 			NewVMIResourceRule(hasHugePages, WithHugePages(vmi.Spec.Domain.Memory, memoryOverhead)),
 			NewVMIResourceRule(not(hasHugePages), WithMemoryOverhead(vmi.Spec.Domain.Resources, memoryOverhead)),
@@ -1669,6 +1679,7 @@ func (t *TemplateService) VMIResourcePredicates(vmi *v1.VirtualMachineInstance, 
 			NewVMIResourceRule(func(vmi *v1.VirtualMachineInstance) bool {
 				return t.clusterConfig.IsFeatureGateEnabled(featuregate.NetworkDevicesWithDRAGate) && vmispec.HasDRANetwork(vmi.Spec.Networks)
 			}, WithNetworksDRA(vmi.Spec.Networks)),
+			NewVMIResourceRule(func(*v1.VirtualMachineInstance) bool { return cpusFromDRA }, WithCPUsDRA()),
 			NewVMIResourceRule(util.IsSEVVMI, WithSEV()),
 			NewVMIResourceRule(util.IsTDXVMI, WithTDX()),
 			NewVMIResourceRule(reservation.HasVMIPersistentReservation, WithPersistentReservation()),
@@ -1730,9 +1741,7 @@ func (p VMIResourcePredicates) Apply() []ResourceRendererOption {
 func podLabels(vmi *v1.VirtualMachineInstance, hostName string) map[string]string {
 	labels := map[string]string{}
 
-	for k, v := range vmi.Labels {
-		labels[k] = v
-	}
+	maps.Copy(labels, vmi.Labels)
 	labels[v1.AppLabel] = "virt-launcher"
 	labels[v1.CreatedByLabel] = string(vmi.UID)
 	labels[v1.DeprecatedVirtualMachineNameLabel] = hostName
@@ -1769,12 +1778,7 @@ func hasHugePages(vmi *v1.VirtualMachineInstance) bool {
 
 // isGPUVMIDevicePlugins checks if a VMI has any GPUs configured for device plugins
 func isGPUVMIDevicePlugins(vmi *v1.VirtualMachineInstance) bool {
-	for _, gpu := range vmi.Spec.Domain.Devices.GPUs {
-		if isGPUDevicePlugin(gpu) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(vmi.Spec.Domain.Devices.GPUs, isGPUDevicePlugin)
 }
 
 func isGPUDevicePlugin(gpu v1.GPU) bool {
@@ -1783,12 +1787,7 @@ func isGPUDevicePlugin(gpu v1.GPU) bool {
 
 // isGPUVMIDRA checks if a VMI has any GPUs configured for Dynamic Resource Allocation
 func isGPUVMIDRA(vmi *v1.VirtualMachineInstance) bool {
-	for _, gpu := range vmi.Spec.Domain.Devices.GPUs {
-		if drautil.IsGPUDRA(gpu) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(vmi.Spec.Domain.Devices.GPUs, drautil.IsGPUDRA)
 }
 
 // isHostDevVMIDevicePlugins checks if a VMI has any HostDevices configured for device plugins

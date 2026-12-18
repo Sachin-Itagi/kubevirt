@@ -164,25 +164,11 @@ func convert_v1_BlockVolumeSource_To_api_Disk(volumeName string, disk *api.Disk,
 	return nil
 }
 
-func convert_v1_HostDisk_To_api_Disk(volumeName, path, cbtPath string, disk *api.Disk) error {
+func convert_v1_HostDisk_To_api_Disk(volumeName, path string, disk *api.Disk) error {
 	disk.Type = "file"
-	if cbtPath != "" {
-		disk.Driver.Type = "qcow2"
-		disk.Source.File = cbtPath
-		disk.Source.DataStore = &api.DataStore{
-			Type: "file",
-			Format: &api.DataStoreFormat{
-				Type: "raw",
-			},
-			Source: &api.DiskSource{
-				File: hostdisk.GetMountedHostDiskPath(volumeName, path),
-			},
-		}
-	} else {
-		disk.Driver.Type = "raw"
-		disk.Source.File = hostdisk.GetMountedHostDiskPath(volumeName, path)
-	}
+	disk.Driver.Type = "raw"
 	disk.Driver.ErrorPolicy = v1.DiskErrorPolicyStop
+	disk.Source.File = hostdisk.GetMountedHostDiskPath(volumeName, path)
 	return nil
 }
 
@@ -244,7 +230,14 @@ func convert_v1_EmptyDiskSource_To_api_Disk(volumeName string, _ *v1.EmptyDiskSo
 	return nil
 }
 
-func convert_v1_ContainerDiskSource_To_api_Disk(volumeName string, _ *v1.ContainerDiskSource, disk *api.Disk, ephemeralDiskPath string, diskIndex int, diskFormat string) error {
+func convert_v1_ContainerDiskSource_To_api_Disk(
+	volumeName string,
+	_ *v1.ContainerDiskSource,
+	disk *api.Disk,
+	ephemeralDiskPath string,
+	diskIndex int,
+	diskFormat string,
+) error {
 	if disk.Type == "lun" {
 		return fmt.Errorf(deviceTypeNotCompatibleFmt, disk.Alias.GetName())
 	}
@@ -264,7 +257,12 @@ func convert_v1_ContainerDiskSource_To_api_Disk(volumeName string, _ *v1.Contain
 	return nil
 }
 
-func convert_v1_EphemeralVolumeSource_To_api_Disk(volumeName, ephemeralDiskPath string, isBlock bool, disk *api.Disk, volumesDiscardIgnore []string) error {
+func convert_v1_EphemeralVolumeSource_To_api_Disk(
+	volumeName, ephemeralDiskPath string,
+	isBlock bool,
+	disk *api.Disk,
+	volumesDiscardIgnore []string,
+) error {
 	disk.Type = "file"
 	setDiskDriver(disk, "qcow2", true)
 	disk.Source.File = ephemeralDiskPath

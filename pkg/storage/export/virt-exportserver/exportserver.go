@@ -37,11 +37,9 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	gzip "github.com/klauspost/pgzip"
-	flag "github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,10 +52,7 @@ import (
 
 	"kubevirt.io/kubevirt/pkg/storage/nbdclient"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
-
 	"kubevirt.io/kubevirt/pkg/safepath"
-	"kubevirt.io/kubevirt/pkg/service"
 	"kubevirt.io/kubevirt/pkg/storage/export/export"
 	"kubevirt.io/kubevirt/pkg/storage/oci"
 	storageutils "kubevirt.io/kubevirt/pkg/storage/utils"
@@ -106,8 +101,17 @@ type ExportServerConfig struct {
 	TokenFile string
 
 	NBDSocket        string
-	BackupType       string
 	BackupCheckpoint string
+
+	OfflineBackup         bool
+	BackupStatePath       string
+	SocketDir             string
+	BackupBaseCheckpoint  string
+	BackupMode            string
+	BackupTargetDir       string
+	BackupName            string
+	BackupTracked         bool
+	BackupKeepCheckpoints []string
 
 	Paths *export.ServerPaths
 
@@ -119,6 +123,7 @@ type ExportServerConfig struct {
 	VmHandler          func([]export.VolumeInfo, func() (string, error), func() (*corev1.ConfigMap, error)) http.Handler
 	TokenSecretHandler func(TokenGetterFunc) http.Handler
 	OCIHandler         func(*oci.Builder) http.Handler
+	CommandRunner      commandRunner
 
 	PermissionChecker func(string) bool
 
@@ -147,6 +152,8 @@ type exportServer struct {
 
 	nbdSource  nbdSource
 	ociBuilder *oci.Builder
+
+	offline *offlineDataPlane
 }
 
 func (er *execReader) Read(p []byte) (int, error) {
@@ -178,7 +185,7 @@ func (s *exportServer) initHandler() {
 	}
 	for _, bi := range s.Paths.Backups {
 		log.Log.Infof("Handling backup path %s (Map) and %s (Data)\n", bi.MapURI, bi.DataURI)
-		mux.Handle(bi.MapURI, tokenChecker(s.TokenGetter, s.backupMapHandler(bi.Path)))
+		mux.Handle(bi.MapURI, tokenChecker(s.TokenGetter, s.backupMapHandler(bi)))
 		mux.Handle(bi.DataURI, tokenChecker(s.TokenGetter, s.backupDataHandler(bi.Path)))
 	}
 	if s.Paths.VMURI != "" {
@@ -253,15 +260,29 @@ func (s *exportServer) getHandlerMap(vi export.VolumeInfo) map[string]http.Handl
 	return result
 }
 
-func (s *exportServer) Run() {
-	s.initHandler()
-
-	ctx, cancel := context.WithCancel(context.Background())
+func (s *exportServer) Run(callerCtx context.Context) error {
+	ctx, cancel := context.WithCancel(callerCtx)
 	if !s.Deadline.IsZero() {
 		log.Log.Infof("Deadline set to %s", s.Deadline)
 		ctx, cancel = context.WithDeadline(ctx, s.Deadline)
 	}
 	defer cancel()
+
+	if s.OfflineBackup {
+		if s.isOfflinePush() {
+			if err := s.runOfflinePush(ctx); err != nil {
+				return err
+			}
+			log.Log.Info("Offline push backup completed")
+			return nil
+		}
+		if err := s.startOfflineDataPlane(ctx); err != nil {
+			return err
+		}
+		defer s.offline.stop()
+	}
+
+	s.initHandler()
 
 	srv := s.buildServer(ctx)
 
@@ -282,10 +303,14 @@ func (s *exportServer) Run() {
 
 	select {
 	case err := <-ch:
-		panic(err)
+		return err
 	case <-ctx.Done():
-		log.Log.Info("Deadline exceeded, shutting down")
-		srv.Shutdown(context.Background())
+		log.Log.Reason(context.Cause(ctx)).Info("Shutting down")
+		err := srv.Shutdown(callerCtx)
+		if callerCtx.Err() != nil {
+			return srv.Close()
+		}
+		return err
 	}
 }
 
@@ -297,11 +322,9 @@ func (s *exportServer) buildServer(ctx context.Context) *http.Server {
 		NextProtos:       []string{"h2", "http/1.1"},
 	}
 
-	rootHandler := s.handler
-
 	return &http.Server{
 		Addr:      s.ListenAddr,
-		Handler:   rootHandler,
+		Handler:   s.handler,
 		TLSConfig: tlsConfig,
 		BaseContext: func(_ net.Listener) context.Context {
 			return ctx
@@ -309,11 +332,7 @@ func (s *exportServer) buildServer(ctx context.Context) *http.Server {
 	}
 }
 
-func (s *exportServer) AddFlags() {
-	flag.CommandLine.AddGoFlag(log.VerbosityFlag())
-}
-
-func NewExportServer(config ExportServerConfig) (service.Service, error) {
+func NewExportServer(config ExportServerConfig) (*exportServer, error) {
 	es := &exportServer{
 		ExportServerConfig: config,
 	}
@@ -344,6 +363,10 @@ func NewExportServer(config ExportServerConfig) (service.Service, error) {
 
 	if es.TokenSecretHandler == nil {
 		es.TokenSecretHandler = secretHandler
+	}
+
+	if es.CommandRunner == nil {
+		es.CommandRunner = runCommand
 	}
 
 	if es.TokenGetter == nil {
@@ -456,9 +479,7 @@ var getCdiHeaderSecret = func(token, name string) *corev1.Secret {
 
 	data["token"] = fmt.Sprintf("x-kubevirt-export-token:%s", token)
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
+		Name:       name,
 		StringData: data,
 	}
 }
@@ -677,6 +698,12 @@ func gzipHandler(filePath string) http.Handler {
 			return
 		}
 		defer f.Close()
+		size, err := fileSize(f)
+		if err != nil {
+			log.Log.Reason(err).Warningf("unable to determine size of %s, skipping X-Decompressed-Content-Length header", filePath)
+		} else if size > 0 {
+			w.Header().Set("X-Decompressed-Content-Length", strconv.FormatInt(size, 10))
+		}
 		gzipReader := pipeToGzip(f)
 		defer gzipReader.Close()
 		n, err := io.Copy(w, gzipReader)
@@ -687,11 +714,41 @@ func gzipHandler(filePath string) http.Handler {
 	})
 }
 
+func fileSize(f *os.File) (int64, error) {
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, err
+	}
+	_, err = f.Seek(0, io.SeekStart)
+	return size, err
+}
+
 // exportSourceURL builds an in-cluster HTTPS URL for a volume. path.Join is
 // required (not filepath.Join) so host:port plus an absolute /volumes/... URI
 // stays a valid URL.
 func exportSourceURL(host, uri string) string {
 	return "https://" + path.Join(host, uri)
+}
+
+// exportedVolume returns the exported volume of a claim the VM references. The
+// claim is not the exported one for VMSnapshot sources, which export restored
+// claims, so the volume is found by the name of the VM volume referencing it.
+func exportedVolume(vm *virtv1.VirtualMachine, vi []export.VolumeInfo, claimName string) *export.VolumeInfo {
+	if vm.Spec.Template == nil {
+		return nil
+	}
+	for _, volume := range vm.Spec.Template.Spec.Volumes {
+		if (volume.DataVolume == nil || volume.DataVolume.Name != claimName) &&
+			(volume.PersistentVolumeClaim == nil || volume.PersistentVolumeClaim.ClaimName != claimName) {
+			continue
+		}
+		for i := range vi {
+			if vi[i].VolumeName == volume.Name {
+				return &vi[i]
+			}
+		}
+	}
+	return nil
 }
 
 func vmHandler(vi []export.VolumeInfo, getBasePath func() (string, error), getCmFunc func() (*corev1.ConfigMap, error)) http.Handler {
@@ -745,8 +802,14 @@ func vmHandler(vi []export.VolumeInfo, getBasePath func() (string, error), getCm
 			Kind:       virtv1.VirtualMachineGroupVersionKind.Kind,
 			APIVersion: virtv1.VirtualMachineGroupVersionKind.GroupVersion().String(),
 		}
-		for i, dvTemplate := range expandedVm.Spec.DataVolumeTemplates {
-			dvTemplate.Spec.Source.HTTP.URL = exportSourceURL(basePath, vi[i].RawGzURI)
+		for i := range expandedVm.Spec.DataVolumeTemplates {
+			dvTemplate := &expandedVm.Spec.DataVolumeTemplates[i]
+			// Only templates of an exported volume were rewritten to an HTTP source.
+			volume := exportedVolume(expandedVm, vi, dvTemplate.Name)
+			if volume == nil {
+				continue
+			}
+			dvTemplate.Spec.Source.HTTP.URL = exportSourceURL(basePath, volume.RawGzURI)
 			dvTemplate.Spec.Source.HTTP.CertConfigMap = certCm.Name
 			dvTemplate.Spec.Source.HTTP.SecretExtraHeaders = []string{headerSecretName}
 		}
@@ -762,10 +825,8 @@ func vmHandler(vi []export.VolumeInfo, getBasePath func() (string, error), getCm
 				Kind:       "DataVolume",
 				APIVersion: "cdi.kubevirt.io/v1beta1",
 			}
-			for _, info := range vi {
-				if strings.Contains(info.RawGzURI, dv.Name) {
-					dv.Spec.Source.HTTP.URL = exportSourceURL(basePath, info.RawGzURI)
-				}
+			if volume := exportedVolume(expandedVm, vi, dv.Name); volume != nil {
+				dv.Spec.Source.HTTP.URL = exportSourceURL(basePath, volume.RawGzURI)
 			}
 			dv.Spec.Source.HTTP.CertConfigMap = certCm.Name
 			dv.Spec.Source.HTTP.SecretExtraHeaders = []string{headerSecretName}
@@ -788,11 +849,9 @@ func vmHandler(vi []export.VolumeInfo, getBasePath func() (string, error), getCm
 
 func resourceToBytesJson(resources []runtime.Object) ([]byte, error) {
 	list := corev1.List{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "List",
-			APIVersion: "v1",
-		},
-		ListMeta: metav1.ListMeta{},
+		Kind:       "List",
+		APIVersion: "v1",
+		ListMeta:   metav1.ListMeta{},
 	}
 	for _, resource := range resources {
 		list.Items = append(list.Items, runtime.RawExtension{Object: resource})
@@ -933,7 +992,8 @@ func (s *exportServer) readyHandler(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, "OK")
 }
 
-func (s *exportServer) backupMapHandler(exportName string) http.Handler {
+func (s *exportServer) backupMapHandler(backup export.BackupInfo) http.Handler {
+	exportName := backup.Path
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -970,10 +1030,7 @@ func (s *exportServer) backupMapHandler(exportName string) http.Handler {
 			pageSize = p
 		}
 
-		var bitmapName string
-		if s.BackupType == string(backupv1.Incremental) && s.BackupCheckpoint != "" {
-			bitmapName = s.BackupCheckpoint
-		}
+		bitmapName := s.backupBitmapName(backup)
 
 		streamCtx, streamCancel := context.WithCancel(req.Context())
 		defer streamCancel()

@@ -38,9 +38,8 @@ import (
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	virtv1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/log"
 	cdiv1 "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
@@ -89,7 +88,7 @@ func newTestServer(token string) *exportServer {
 	}
 	s, err := NewExportServer(config)
 	Expect(err).ToNot(HaveOccurred())
-	return s.(*exportServer)
+	return s
 }
 
 type fakeNBDSource struct {
@@ -381,10 +380,8 @@ var _ = Describe("exportserver", func() {
 
 		getCaConfigMap := func() (*v1.ConfigMap, error) {
 			return &v1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-ca-configmap",
-					Namespace: testNamespace,
-				},
+				Name:      "test-ca-configmap",
+				Namespace: testNamespace,
 				Data: map[string]string{
 					"ca.crt": "cert data",
 				},
@@ -500,10 +497,8 @@ var _ = Describe("exportserver", func() {
 			err = yaml.Unmarshal([]byte(out[1]), resVm)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(resVm).To(Equal(&virtv1.VirtualMachine{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "VirtualMachine",
-					APIVersion: virtv1.GroupVersion.String(),
-				},
+				Kind:       "VirtualMachine",
+				APIVersion: virtv1.GroupVersion.String(),
 			}))
 		})
 
@@ -523,26 +518,20 @@ var _ = Describe("exportserver", func() {
 			err = yaml.Unmarshal(list.Items[1].Raw, resVm)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(resVm).To(Equal(&virtv1.VirtualMachine{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "VirtualMachine",
-					APIVersion: virtv1.GroupVersion.String(),
-				},
+				Kind:       "VirtualMachine",
+				APIVersion: virtv1.GroupVersion.String(),
 			}))
 		})
 
 		getTestVm := func() *virtv1.VirtualMachine {
 			return &virtv1.VirtualMachine{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-vm",
-					Namespace: testNamespace,
-				},
+				Name:      "test-vm",
+				Namespace: testNamespace,
 				Spec: virtv1.VirtualMachineSpec{
 					DataVolumeTemplates: []virtv1.DataVolumeTemplateSpec{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:      "test-dv",
-								Namespace: testNamespace,
-							},
+							Name:      "test-dv",
+							Namespace: testNamespace,
 							Spec: cdiv1.DataVolumeSpec{
 								Source: &cdiv1.DataVolumeSource{
 									HTTP: &cdiv1.DataVolumeSourceHTTP{
@@ -567,10 +556,8 @@ var _ = Describe("exportserver", func() {
 							Volumes: []virtv1.Volume{
 								{
 									Name: "disk0",
-									VolumeSource: virtv1.VolumeSource{
-										DataVolume: &virtv1.DataVolumeSource{
-											Name: "test-dv",
-										},
+									DataVolume: &virtv1.DataVolumeSource{
+										Name: "test-dv",
 									},
 								},
 							},
@@ -592,7 +579,8 @@ var _ = Describe("exportserver", func() {
 			Expect(err).ToNot(HaveOccurred())
 			handler := vmHandler([]export.VolumeInfo{
 				{
-					RawGzURI: "volume0",
+					VolumeName: "disk0",
+					RawGzURI:   "volume0",
 				},
 			}, getBasePath, getCaConfigMap)
 			handler.ServeHTTP(resp, req)
@@ -626,7 +614,8 @@ var _ = Describe("exportserver", func() {
 			Expect(err).ToNot(HaveOccurred())
 			handler := vmHandler([]export.VolumeInfo{
 				{
-					RawGzURI: "/volumes/test-dv/disk.img.gz",
+					VolumeName: "disk0",
+					RawGzURI:   "/volumes/test-dv/disk.img.gz",
 				},
 			}, getInternalHost, getCaConfigMap)
 			handler.ServeHTTP(resp, req)
@@ -651,7 +640,8 @@ var _ = Describe("exportserver", func() {
 			Expect(err).ToNot(HaveOccurred())
 			handler := vmHandler([]export.VolumeInfo{
 				{
-					RawGzURI: "volume0",
+					VolumeName: "disk0",
+					RawGzURI:   "volume0",
 				},
 			}, getBasePath, getCaConfigMap)
 			handler.ServeHTTP(resp, req)
@@ -672,22 +662,114 @@ var _ = Describe("exportserver", func() {
 			Expect(resVm.Spec.DataVolumeTemplates[0].Spec.Source.HTTP.URL).To(Equal("https://base_path/volume0"))
 		})
 
+		It("Should match DVTemplates to volumes by name, not position", func() {
+			testVm := getTestVm()
+			testVm.Spec.Template.Spec.Volumes = append([]virtv1.Volume{
+				{
+					Name: "plain",
+					PersistentVolumeClaim: &virtv1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "plain-pvc",
+					},
+				},
+			}, testVm.Spec.Template.Spec.Volumes...)
+			getExpandedVM = func() *virtv1.VirtualMachine {
+				return testVm
+			}
+
+			req, err := http.NewRequest("GET", "https://test.blah.invalid/vm_def?x-kubevirt-export-token=bar", nil)
+			Expect(err).ToNot(HaveOccurred())
+			resp := httptest.NewRecorder()
+			handler := vmHandler([]export.VolumeInfo{
+				{
+					VolumeName: "plain",
+					RawGzURI:   "volume0",
+				},
+				{
+					VolumeName: "disk0",
+					RawGzURI:   "volume1",
+				},
+			}, getBasePath, getCaConfigMap)
+			handler.ServeHTTP(resp, req)
+			Expect(resp.Code).To(BeEquivalentTo(http.StatusOK))
+			list := &v1.List{}
+			Expect(json.Unmarshal(resp.Body.Bytes(), list)).To(Succeed())
+			Expect(list.Items).To(HaveLen(2))
+			resVm := &virtv1.VirtualMachine{}
+			Expect(yaml.Unmarshal(list.Items[1].Raw, resVm)).To(Succeed())
+			Expect(resVm.Spec.DataVolumeTemplates).To(HaveLen(1))
+			Expect(resVm.Spec.DataVolumeTemplates[0].Spec.Source.HTTP.URL).To(Equal("https://base_path/volume1"))
+		})
+
+		It("Should match DVTemplates to restored volumes of a VMSnapshot", func() {
+			testVm := getTestVm()
+			getExpandedVM = func() *virtv1.VirtualMachine {
+				return testVm
+			}
+
+			req, err := http.NewRequest("GET", "https://test.blah.invalid/vm_def?x-kubevirt-export-token=bar", nil)
+			Expect(err).ToNot(HaveOccurred())
+			resp := httptest.NewRecorder()
+			// The restored claim is named after the export, not after the
+			// DVTemplate.
+			handler := vmHandler([]export.VolumeInfo{
+				{
+					PVCName:    "test-export-test-dv",
+					VolumeName: "disk0",
+					RawGzURI:   "volume0",
+				},
+			}, getBasePath, getCaConfigMap)
+			handler.ServeHTTP(resp, req)
+			Expect(resp.Code).To(BeEquivalentTo(http.StatusOK))
+			list := &v1.List{}
+			Expect(json.Unmarshal(resp.Body.Bytes(), list)).To(Succeed())
+			Expect(list.Items).To(HaveLen(2))
+			resVm := &virtv1.VirtualMachine{}
+			Expect(yaml.Unmarshal(list.Items[1].Raw, resVm)).To(Succeed())
+			Expect(resVm.Spec.DataVolumeTemplates).To(HaveLen(1))
+			Expect(resVm.Spec.DataVolumeTemplates[0].Spec.Source.HTTP.URL).To(Equal("https://base_path/volume0"))
+		})
+
+		DescribeTable("Should leave DVTemplates without an exported volume alone", func(source *cdiv1.DataVolumeSource) {
+			testVm := getTestVm()
+			testVm.Spec.DataVolumeTemplates[0].Spec.Source = source
+			getExpandedVM = func() *virtv1.VirtualMachine {
+				return testVm
+			}
+
+			req, err := http.NewRequest("GET", "https://test.blah.invalid/vm_def?x-kubevirt-export-token=bar", nil)
+			Expect(err).ToNot(HaveOccurred())
+			resp := httptest.NewRecorder()
+			handler := vmHandler([]export.VolumeInfo{}, getBasePath, getCaConfigMap)
+			handler.ServeHTTP(resp, req)
+			Expect(resp.Code).To(BeEquivalentTo(http.StatusOK))
+			list := &v1.List{}
+			Expect(json.Unmarshal(resp.Body.Bytes(), list)).To(Succeed())
+			Expect(list.Items).To(HaveLen(2))
+			resVm := &virtv1.VirtualMachine{}
+			Expect(yaml.Unmarshal(list.Items[1].Raw, resVm)).To(Succeed())
+			Expect(resVm.Spec.DataVolumeTemplates).To(HaveLen(1))
+			Expect(resVm.Spec.DataVolumeTemplates[0].Spec.Source).To(Equal(source))
+		},
+			Entry("with a clone source", &cdiv1.DataVolumeSource{
+				PVC: &cdiv1.DataVolumeSourcePVC{Namespace: testNamespace, Name: "clone-source"},
+			}),
+			Entry("with its own HTTP source", &cdiv1.DataVolumeSource{
+				HTTP: &cdiv1.DataVolumeSourceHTTP{URL: "https://example.invalid/disk.img"},
+			}),
+		)
+
 		It("Should override datavolumes with new source URI", func() {
 			testVm := &virtv1.VirtualMachine{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-vm",
-					Namespace: testNamespace,
-				},
+				Name:      "test-vm",
+				Namespace: testNamespace,
 				Spec: virtv1.VirtualMachineSpec{
 					Template: &virtv1.VirtualMachineInstanceTemplateSpec{
 						Spec: virtv1.VirtualMachineInstanceSpec{
 							Volumes: []virtv1.Volume{
 								{
 									Name: "disk0",
-									VolumeSource: virtv1.VolumeSource{
-										DataVolume: &virtv1.DataVolumeSource{
-											Name: "test-dv",
-										},
+									DataVolume: &virtv1.DataVolumeSource{
+										Name: "test-dv",
 									},
 								},
 							},
@@ -697,10 +779,8 @@ var _ = Describe("exportserver", func() {
 			}
 			testDvs := []*cdiv1.DataVolume{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-dv",
-						Namespace: testNamespace,
-					},
+					Name:      "test-dv",
+					Namespace: testNamespace,
 					Spec: cdiv1.DataVolumeSpec{
 						Source: &cdiv1.DataVolumeSource{
 							HTTP: &cdiv1.DataVolumeSourceHTTP{
@@ -734,7 +814,8 @@ var _ = Describe("exportserver", func() {
 			Expect(err).ToNot(HaveOccurred())
 			handler := vmHandler([]export.VolumeInfo{
 				{
-					RawGzURI: "test-dv-volume0",
+					VolumeName: "disk0",
+					RawGzURI:   "test-dv-volume0",
 				},
 			}, getBasePath, getCaConfigMap)
 			handler.ServeHTTP(resp, req)
@@ -861,7 +942,7 @@ var _ = Describe("exportserver", func() {
 		DescribeTable("should return error on non GET", func(verb string) {
 			req := httptest.NewRequest(verb, "/backup/map", nil)
 			rec := httptest.NewRecorder()
-			server.backupMapHandler("disk0").ServeHTTP(rec, req)
+			server.backupMapHandler(export.BackupInfo{Path: "disk0"}).ServeHTTP(rec, req)
 			Expect(rec.Code).To(BeEquivalentTo(http.StatusMethodNotAllowed))
 		},
 			Entry("POST", http.MethodPost),
@@ -875,7 +956,7 @@ var _ = Describe("exportserver", func() {
 
 			req := httptest.NewRequest(http.MethodGet, "/backup/map", nil)
 			rec := httptest.NewRecorder()
-			server.backupMapHandler("disk0").ServeHTTP(rec, req)
+			server.backupMapHandler(export.BackupInfo{Path: "disk0"}).ServeHTTP(rec, req)
 
 			Expect(rec.Code).To(Equal(http.StatusServiceUnavailable))
 		})
@@ -888,7 +969,7 @@ var _ = Describe("exportserver", func() {
 
 			req := httptest.NewRequest(http.MethodGet, "/backup/map", nil)
 			rec := httptest.NewRecorder()
-			server.backupMapHandler("disk0").ServeHTTP(rec, req)
+			server.backupMapHandler(export.BackupInfo{Path: "disk0"}).ServeHTTP(rec, req)
 
 			Expect(rec.Code).To(Equal(http.StatusOK))
 			var resp export.ExportMapResponse
@@ -909,7 +990,7 @@ var _ = Describe("exportserver", func() {
 
 			req := httptest.NewRequest(http.MethodGet, "/backup/map?page_size=2", nil)
 			rec := httptest.NewRecorder()
-			server.backupMapHandler("disk0").ServeHTTP(rec, req)
+			server.backupMapHandler(export.BackupInfo{Path: "disk0"}).ServeHTTP(rec, req)
 
 			Expect(rec.Code).To(Equal(http.StatusOK))
 			var resp export.ExportMapResponse
@@ -922,7 +1003,7 @@ var _ = Describe("exportserver", func() {
 			func(query string) {
 				req := httptest.NewRequest(http.MethodGet, "/backup/map?"+query, nil)
 				rec := httptest.NewRecorder()
-				server.backupMapHandler("disk0").ServeHTTP(rec, req)
+				server.backupMapHandler(export.BackupInfo{Path: "disk0"}).ServeHTTP(rec, req)
 				Expect(rec.Code).To(Equal(http.StatusBadRequest))
 			},
 			Entry("non-numeric offset", "offset=notanumber"),
@@ -936,7 +1017,7 @@ var _ = Describe("exportserver", func() {
 
 			req := httptest.NewRequest(http.MethodGet, "/backup/map", nil)
 			rec := httptest.NewRecorder()
-			server.backupMapHandler("disk0").ServeHTTP(rec, req)
+			server.backupMapHandler(export.BackupInfo{Path: "disk0"}).ServeHTTP(rec, req)
 
 			Expect(rec.Code).To(Equal(http.StatusInternalServerError))
 		})
@@ -944,11 +1025,10 @@ var _ = Describe("exportserver", func() {
 		DescribeTable("should select the bitmap from the backup type", func(backupType, expectedBitmap string) {
 			source := &fakeNBDSource{}
 			server.nbdSource = source
-			server.BackupType = backupType
 			server.BackupCheckpoint = "checkpoint-name"
 
 			req := httptest.NewRequest(http.MethodGet, "/backup/map", nil)
-			server.backupMapHandler("disk0").ServeHTTP(httptest.NewRecorder(), req)
+			server.backupMapHandler(export.BackupInfo{Path: "disk0", Type: backupType}).ServeHTTP(httptest.NewRecorder(), req)
 
 			Expect(source.exportName).To(Equal("disk0"))
 			Expect(source.bitmapName).To(Equal(expectedBitmap))
@@ -1151,11 +1231,9 @@ var _ = Describe("exportserver", func() {
 		BeforeEach(func() {
 			baseHandler = http.NewServeMux()
 			server = &exportServer{
-				handler: baseHandler,
-				ExportServerConfig: ExportServerConfig{
-					ListenAddr:    fmt.Sprintf(":%d", export.ExportServerPort),
-					TLSMinVersion: tls.VersionTLS12,
-				},
+				handler:       baseHandler,
+				ListenAddr:    fmt.Sprintf(":%d", export.ExportServerPort),
+				TLSMinVersion: tls.VersionTLS12,
 			}
 		})
 
@@ -1167,6 +1245,43 @@ var _ = Describe("exportserver", func() {
 			Expect(srv.TLSConfig.MinVersion).To(Equal(uint16(tls.VersionTLS12)))
 			Expect(srv.TLSConfig.ClientCAs).To(BeNil())
 			Expect(srv.TLSConfig.ClientAuth).To(Equal(tls.NoClientCert))
+		})
+	})
+
+	Context("gzipHandler", func() {
+		It("should set X-Decompressed-Content-Length header", func() {
+			f, err := os.CreateTemp(GinkgoT().TempDir(), "disk*.img")
+			Expect(err).ToNot(HaveOccurred())
+			data := []byte("decompressed content for testing")
+			_, err = f.Write(data)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(f.Close()).To(Succeed())
+
+			handler := gzipHandler(f.Name())
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/disk.img.gz", http.NoBody)
+			handler.ServeHTTP(rec, req)
+
+			Expect(rec.Code).To(Equal(http.StatusOK))
+			Expect(rec.Header().Get("X-Decompressed-Content-Length")).To(Equal(fmt.Sprintf("%d", len(data))))
+		})
+
+		It("should reject non-GET requests", func() {
+			handler := gzipHandler("/nonexistent")
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/disk.img.gz", http.NoBody)
+			handler.ServeHTTP(rec, req)
+
+			Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		})
+
+		It("should return 500 for nonexistent file", func() {
+			handler := gzipHandler("/nonexistent/disk.img")
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/disk.img.gz", http.NoBody)
+			handler.ServeHTTP(rec, req)
+
+			Expect(rec.Code).To(Equal(http.StatusInternalServerError))
 		})
 	})
 

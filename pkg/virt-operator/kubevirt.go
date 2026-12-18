@@ -32,6 +32,7 @@ import (
 	"golang.org/x/time/rate"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -45,6 +46,7 @@ import (
 
 	"kubevirt.io/kubevirt/pkg/controller"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/apply"
+	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/components"
 	install "kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/install"
 	"kubevirt.io/kubevirt/pkg/virt-operator/util"
 	operatorutil "kubevirt.io/kubevirt/pkg/virt-operator/util"
@@ -74,6 +76,8 @@ type KubeVirtController struct {
 	operatorNamespace    string
 	aggregatorClient     install.APIServiceInterface
 	hasSynced            func() bool
+
+	exportProxyHPAMetricsProfileCache *apply.ExportProxyHPAMetricsProfileCache
 }
 
 func NewKubeVirtController(
@@ -108,6 +112,7 @@ func NewKubeVirtController(
 		InstallStrategyJobCache:               informers.InstallStrategyJob.GetStore(),
 		InfrastructurePodCache:                informers.InfrastructurePod.GetStore(),
 		PodDisruptionBudgetCache:              informers.PodDisruptionBudget.GetStore(),
+		HorizontalPodAutoscalerCache:          informers.HorizontalPodAutoscaler.GetStore(),
 		NamespaceCache:                        informers.Namespace.GetStore(),
 		SecretCache:                           informers.Secrets.GetStore(),
 		ConfigMapCache:                        informers.ConfigMap.GetStore(),
@@ -153,6 +158,7 @@ func NewKubeVirtController(
 			InstallStrategyConfigMap:         controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectationsWithName("InstallStrategyConfigMap")),
 			InstallStrategyJob:               controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectationsWithName("Jobs")),
 			PodDisruptionBudget:              controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectationsWithName("PodDisruptionBudgets")),
+			HorizontalPodAutoscaler:          controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectationsWithName("HorizontalPodAutoscalers")),
 			ServiceMonitor:                   controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectationsWithName("ServiceMonitor")),
 			PrometheusRule:                   controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectationsWithName("PrometheusRule")),
 			Secrets:                          controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectationsWithName("Secret")),
@@ -165,6 +171,7 @@ func NewKubeVirtController(
 		delayedQueueAdder: func(key string, queue workqueue.TypedRateLimitingInterface[string]) {
 			queue.AddAfter(key, defaultAddDelay)
 		},
+		exportProxyHPAMetricsProfileCache: apply.NewExportProxyHPAMetricsProfileCache(),
 	}
 	c.hasSynced = func() bool {
 		return informers.KubeVirt.HasSynced() &&
@@ -185,6 +192,7 @@ func NewKubeVirtController(
 			informers.InstallStrategyJob.HasSynced() &&
 			informers.InfrastructurePod.HasSynced() &&
 			informers.PodDisruptionBudget.HasSynced() &&
+			informers.HorizontalPodAutoscaler.HasSynced() &&
 			informers.ServiceMonitor.HasSynced() &&
 			informers.Namespace.HasSynced() &&
 			informers.PrometheusRule.HasSynced() &&
@@ -205,10 +213,10 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.Namespace.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, nil)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, nil)
 		},
 	})
@@ -216,13 +224,13 @@ func NewKubeVirtController(
 		return nil, err
 	}
 	_, err = informers.ServiceAccount.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ServiceAccount)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ServiceAccount)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ServiceAccount)
 		},
 	})
@@ -231,13 +239,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ClusterRole.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ClusterRole)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ClusterRole)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ClusterRole)
 		},
 	})
@@ -246,13 +254,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ClusterRoleBinding.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ClusterRoleBinding)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ClusterRoleBinding)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ClusterRoleBinding)
 		},
 	})
@@ -261,13 +269,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.Role.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.Role)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.Role)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.Role)
 		},
 	})
@@ -276,13 +284,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.RoleBinding.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.RoleBinding)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.RoleBinding)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.RoleBinding)
 		},
 	})
@@ -291,13 +299,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.OperatorCrd.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.OperatorCrd)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.OperatorCrd)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.OperatorCrd)
 		},
 	})
@@ -306,13 +314,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.Service.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.Service)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.Service)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.Service)
 		},
 	})
@@ -321,13 +329,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.Deployment.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.Deployment)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.Deployment)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.Deployment)
 		},
 	})
@@ -336,13 +344,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.DaemonSet.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.DaemonSet)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.DaemonSet)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.DaemonSet)
 		},
 	})
@@ -351,13 +359,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ValidationWebhook.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ValidationWebhook)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ValidationWebhook)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ValidationWebhook)
 		},
 	})
@@ -366,13 +374,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.MutatingWebhook.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.MutatingWebhook)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.MutatingWebhook)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.MutatingWebhook)
 		},
 	})
@@ -381,13 +389,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.APIService.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.APIService)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.APIService)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.APIService)
 		},
 	})
@@ -396,13 +404,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.SCC.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.sccAddHandler(obj, c.kubeVirtExpectations.SCC)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.sccDeleteHandler(obj, c.kubeVirtExpectations.SCC)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.sccUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.SCC)
 		},
 	})
@@ -411,13 +419,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.Route.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.Route)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.Route)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.Route)
 		},
 	})
@@ -426,13 +434,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.SynchronizationService.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, nil)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, nil)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, nil)
 		},
 	})
@@ -441,13 +449,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.SynchronizationIngress.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, nil)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, nil)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, nil)
 		},
 	})
@@ -456,13 +464,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.SynchronizationRoute.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, nil)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, nil)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, nil)
 		},
 	})
@@ -471,13 +479,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.InstallStrategyConfigMap.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.InstallStrategyConfigMap)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.InstallStrategyConfigMap)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.InstallStrategyConfigMap)
 		},
 	})
@@ -486,13 +494,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.InstallStrategyJob.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.InstallStrategyJob)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.InstallStrategyJob)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.InstallStrategyJob)
 		},
 	})
@@ -501,13 +509,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.InfrastructurePod.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, nil)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, nil)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, nil)
 		},
 	})
@@ -516,13 +524,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.PodDisruptionBudget.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.PodDisruptionBudget)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.PodDisruptionBudget)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.PodDisruptionBudget)
 		},
 	})
@@ -530,14 +538,29 @@ func NewKubeVirtController(
 		return nil, err
 	}
 
+	_, err = informers.HorizontalPodAutoscaler.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			c.genericAddHandler(obj, c.kubeVirtExpectations.HorizontalPodAutoscaler)
+		},
+		DeleteFunc: func(obj any) {
+			c.genericDeleteHandler(obj, c.kubeVirtExpectations.HorizontalPodAutoscaler)
+		},
+		UpdateFunc: func(oldObj, newObj any) {
+			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.HorizontalPodAutoscaler)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	_, err = informers.ServiceMonitor.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ServiceMonitor)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ServiceMonitor)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ServiceMonitor)
 		},
 	})
@@ -546,13 +569,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.PrometheusRule.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.PrometheusRule)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.PrometheusRule)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.PrometheusRule)
 		},
 	})
@@ -561,13 +584,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.Secrets.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.Secrets)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.Secrets)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.Secrets)
 		},
 	})
@@ -576,13 +599,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ConfigMap.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ConfigMap)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ConfigMap)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ConfigMap)
 		},
 	})
@@ -591,13 +614,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ValidatingAdmissionPolicyBinding.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ValidatingAdmissionPolicyBinding)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ValidatingAdmissionPolicyBinding)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ValidatingAdmissionPolicyBinding)
 		},
 	})
@@ -606,13 +629,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ValidatingAdmissionPolicy.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, c.kubeVirtExpectations.ValidatingAdmissionPolicy)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ValidatingAdmissionPolicy)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ValidatingAdmissionPolicy)
 		},
 	})
@@ -621,13 +644,13 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ClusterInstancetype.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, nil)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, nil)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, nil)
 		},
 	})
@@ -636,28 +659,45 @@ func NewKubeVirtController(
 	}
 
 	_, err = informers.ClusterPreference.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			c.genericAddHandler(obj, nil)
 		},
-		DeleteFunc: func(obj interface{}) {
+		DeleteFunc: func(obj any) {
 			c.genericDeleteHandler(obj, nil)
 		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
+		UpdateFunc: func(oldObj, newObj any) {
 			c.genericUpdateHandler(oldObj, newObj, nil)
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	_, err = informers.Leases.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
-			c.genericAddHandler(obj, c.kubeVirtExpectations.ServiceAccount)
+	_, err = informers.Leases.AddEventHandler(cache.FilteringResourceEventHandler{
+		FilterFunc: func(obj any) bool {
+			o, validationErr := validateDeleteObject(obj)
+			if validationErr != nil {
+				log.Log.Reason(validationErr).Error("Failed to process lease notification")
+				return false
+			}
+			return o.GetName() == components.VirtSynchronizationControllerName
 		},
-		DeleteFunc: func(obj interface{}) {
-			c.genericDeleteHandler(obj, c.kubeVirtExpectations.ServiceAccount)
-		},
-		UpdateFunc: func(oldObj, newObj interface{}) {
-			c.genericUpdateHandler(oldObj, newObj, c.kubeVirtExpectations.ServiceAccount)
+		Handler: cache.ResourceEventHandlerFuncs{
+			AddFunc: func(obj any) {
+				c.genericAddHandler(obj, nil)
+			},
+			DeleteFunc: func(obj any) {
+				c.genericDeleteHandler(obj, nil)
+			},
+			UpdateFunc: func(oldObj, newObj any) {
+				oldLease := oldObj.(*coordinationv1.Lease)
+				newLease := newObj.(*coordinationv1.Lease)
+				// Only leader changes affect the synchronization address. Ignore lease renewals.
+				if equality.Semantic.DeepEqual(oldLease.Spec.HolderIdentity, newLease.Spec.HolderIdentity) &&
+					equality.Semantic.DeepEqual(oldLease.DeletionTimestamp, newLease.DeletionTimestamp) {
+					return
+				}
+				c.genericUpdateHandler(oldObj, newObj, nil)
+			},
 		},
 	})
 	if err != nil {
@@ -681,21 +721,21 @@ func (c *KubeVirtController) getKubeVirtKey() (string, error) {
 	return "", nil
 }
 
-func (c *KubeVirtController) sccAddHandler(obj interface{}, expecter *controller.UIDTrackingControllerExpectations) {
+func (c *KubeVirtController) sccAddHandler(obj any, expecter *controller.UIDTrackingControllerExpectations) {
 	o := obj.(metav1.Object)
 	if util.IsManagedByOperator(o.GetLabels()) {
 		c.genericAddHandler(obj, expecter)
 	}
 }
 
-func (c *KubeVirtController) sccUpdateHandler(old, cur interface{}, expecter *controller.UIDTrackingControllerExpectations) {
+func (c *KubeVirtController) sccUpdateHandler(old, cur any, expecter *controller.UIDTrackingControllerExpectations) {
 	o := cur.(metav1.Object)
 	if util.IsManagedByOperator(o.GetLabels()) {
 		c.genericUpdateHandler(old, cur, expecter)
 	}
 }
 
-func (c *KubeVirtController) sccDeleteHandler(obj interface{}, expecter *controller.UIDTrackingControllerExpectations) {
+func (c *KubeVirtController) sccDeleteHandler(obj any, expecter *controller.UIDTrackingControllerExpectations) {
 	o, err := validateDeleteObject(obj)
 	if err != nil {
 		log.Log.Reason(err).Error("Failed to process delete notification")
@@ -707,7 +747,7 @@ func (c *KubeVirtController) sccDeleteHandler(obj interface{}, expecter *control
 	}
 }
 
-func (c *KubeVirtController) genericAddHandler(obj interface{}, expecter *controller.UIDTrackingControllerExpectations) {
+func (c *KubeVirtController) genericAddHandler(obj any, expecter *controller.UIDTrackingControllerExpectations) {
 	o := obj.(metav1.Object)
 
 	if o.GetDeletionTimestamp() != nil {
@@ -727,7 +767,7 @@ func (c *KubeVirtController) genericAddHandler(obj interface{}, expecter *contro
 }
 
 // When an object is updated, inform the kubevirt CR about the change
-func (c *KubeVirtController) genericUpdateHandler(old, cur interface{}, expecter *controller.UIDTrackingControllerExpectations) {
+func (c *KubeVirtController) genericUpdateHandler(old, cur any, expecter *controller.UIDTrackingControllerExpectations) {
 	curObj := cur.(metav1.Object)
 	oldObj := old.(metav1.Object)
 	if curObj.GetResourceVersion() == oldObj.GetResourceVersion() {
@@ -749,7 +789,7 @@ func (c *KubeVirtController) genericUpdateHandler(old, cur interface{}, expecter
 	return
 }
 
-func validateDeleteObject(obj interface{}) (metav1.Object, error) {
+func validateDeleteObject(obj any) (metav1.Object, error) {
 	var o metav1.Object
 	tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
 	if ok {
@@ -764,7 +804,7 @@ func validateDeleteObject(obj interface{}) (metav1.Object, error) {
 }
 
 // When an object is deleted, mark objects as deleted and wake up the kubevirt CR
-func (c *KubeVirtController) genericDeleteHandler(obj interface{}, expecter *controller.UIDTrackingControllerExpectations) {
+func (c *KubeVirtController) genericDeleteHandler(obj any, expecter *controller.UIDTrackingControllerExpectations) {
 	o, err := validateDeleteObject(obj)
 	if err != nil {
 		log.Log.Reason(err).Error("Failed to process delete notification")
@@ -786,19 +826,19 @@ func (c *KubeVirtController) genericDeleteHandler(obj interface{}, expecter *con
 	}
 }
 
-func (c *KubeVirtController) addKubeVirt(obj interface{}) {
+func (c *KubeVirtController) addKubeVirt(obj any) {
 	c.enqueueKubeVirt(obj)
 }
 
-func (c *KubeVirtController) deleteKubeVirt(obj interface{}) {
+func (c *KubeVirtController) deleteKubeVirt(obj any) {
 	c.enqueueKubeVirt(obj)
 }
 
-func (c *KubeVirtController) updateKubeVirt(_, curr interface{}) {
+func (c *KubeVirtController) updateKubeVirt(_, curr any) {
 	c.enqueueKubeVirt(curr)
 }
 
-func (c *KubeVirtController) enqueueKubeVirt(obj interface{}) {
+func (c *KubeVirtController) enqueueKubeVirt(obj any) {
 	logger := log.Log
 	kv := obj.(*v1.KubeVirt)
 	key, err := controller.KeyFunc(kv)
@@ -818,7 +858,7 @@ func (c *KubeVirtController) Run(threadiness int, stopCh <-chan struct{}) {
 	cache.WaitForCacheSync(stopCh, c.hasSynced)
 
 	// Start the actual work
-	for i := 0; i < threadiness; i++ {
+	for range threadiness {
 		go wait.Until(c.runWorker, time.Second, stopCh)
 	}
 
@@ -1135,7 +1175,7 @@ func (c *KubeVirtController) syncInstallation(kv *v1.KubeVirt) error {
 		return err
 	}
 
-	reconciler, err := apply.NewReconciler(kv, targetStrategy, c.stores, c.config, c.virtClient, c.k8sClient, c.aggregatorClient, &c.kubeVirtExpectations, c.recorder)
+	reconciler, err := apply.NewReconciler(kv, targetStrategy, c.stores, c.config, c.virtClient, c.k8sClient, c.aggregatorClient, &c.kubeVirtExpectations, c.recorder, c.exportProxyHPAMetricsProfileCache)
 	if err != nil {
 		// deployment failed
 		util.UpdateConditionsFailedError(kv, err)

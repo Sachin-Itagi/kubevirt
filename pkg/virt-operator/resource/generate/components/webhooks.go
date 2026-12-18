@@ -8,8 +8,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
-
 	clonebase "kubevirt.io/api/clone"
 	clone "kubevirt.io/api/clone/v1beta1"
 
@@ -23,7 +21,7 @@ import (
 
 	migrationsv1 "kubevirt.io/api/migrations/v1alpha1"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	virtv1 "kubevirt.io/api/core/v1"
 	exportv1 "kubevirt.io/api/export/v1"
 	instancetypev1beta1 "kubevirt.io/api/instancetype/v1beta1"
@@ -40,17 +38,13 @@ var defaultTimeoutSeconds = int32(10)
 
 func NewOperatorWebhookService(operatorNamespace string) *corev1.Service {
 	return &corev1.Service{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "Service",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: operatorNamespace,
-			Name:      KubevirtOperatorWebhookServiceName,
-			Labels: map[string]string{
-				virtv1.AppLabel:          "",
-				"prometheus.kubevirt.io": prometheusLabelValue,
-			},
+		APIVersion: "v1",
+		Kind:       "Service",
+		Namespace:  operatorNamespace,
+		Name:       KubevirtOperatorWebhookServiceName,
+		Labels: map[string]string{
+			virtv1.AppLabel:          "",
+			"prometheus.kubevirt.io": prometheusLabelValue,
 		},
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{
@@ -78,18 +72,14 @@ func NewOpertorValidatingWebhookConfiguration(operatorNamespace string) *admissi
 	kubevirtUpdatePath := KubeVirtUpdateValidatePath
 
 	return &admissionregistrationv1.ValidatingWebhookConfiguration{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
-			Kind:       "ValidatingWebhookConfiguration",
+		APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
+		Kind:       "ValidatingWebhookConfiguration",
+		Name:       KubeVirtOperatorValidatingWebhookName,
+		Labels: map[string]string{
+			virtv1.AppLabel: KubeVirtOperatorValidatingWebhookName,
 		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: KubeVirtOperatorValidatingWebhookName,
-			Labels: map[string]string{
-				virtv1.AppLabel: KubeVirtOperatorValidatingWebhookName,
-			},
-			Annotations: map[string]string{
-				certificatesSecretAnnotationKey: "kubevirt-operator-certs",
-			},
+		Annotations: map[string]string{
+			certificatesSecretAnnotationKey: "kubevirt-operator-certs",
 		},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
 			{
@@ -106,11 +96,9 @@ func NewOpertorValidatingWebhookConfiguration(operatorNamespace string) *admissi
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Delete,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"kubevirts"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"kubevirts"},
 				}},
 				FailurePolicy:  &failurePolicy,
 				TimeoutSeconds: &defaultTimeoutSeconds,
@@ -126,11 +114,9 @@ func NewOpertorValidatingWebhookConfiguration(operatorNamespace string) *admissi
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"kubevirts"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"kubevirts"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -150,17 +136,15 @@ func NewOpertorValidatingWebhookConfiguration(operatorNamespace string) *admissi
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Create,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"kubevirts"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"kubevirts"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
 						Namespace: operatorNamespace,
 						Name:      VirtOperatorServiceName,
-						Path:      pointer.P(KubeVirtCreateValidatePath),
+						Path:      new(KubeVirtCreateValidatePath),
 					},
 				},
 			},
@@ -175,19 +159,15 @@ func NewVirtAPIMutatingWebhookConfiguration(installNamespace string) *admissionr
 	failurePolicy := admissionregistrationv1.Fail
 
 	return &admissionregistrationv1.MutatingWebhookConfiguration{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
-			Kind:       "MutatingWebhookConfiguration",
+		APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
+		Kind:       "MutatingWebhookConfiguration",
+		Name:       VirtAPIMutatingWebhookName,
+		Labels: map[string]string{
+			virtv1.AppLabel:       VirtAPIMutatingWebhookName,
+			virtv1.ManagedByLabel: virtv1.ManagedByLabelOperatorValue,
 		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: VirtAPIMutatingWebhookName,
-			Labels: map[string]string{
-				virtv1.AppLabel:       VirtAPIMutatingWebhookName,
-				virtv1.ManagedByLabel: virtv1.ManagedByLabelOperatorValue,
-			},
-			Annotations: map[string]string{
-				certificatesSecretAnnotationKey: VirtApiCertSecretName,
-			},
+		Annotations: map[string]string{
+			certificatesSecretAnnotationKey: VirtApiCertSecretName,
 		},
 		Webhooks: []admissionregistrationv1.MutatingWebhook{
 			{
@@ -201,11 +181,9 @@ func NewVirtAPIMutatingWebhookConfiguration(installNamespace string) *admissionr
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachines"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachines"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -226,11 +204,9 @@ func NewVirtAPIMutatingWebhookConfiguration(installNamespace string) *admissionr
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstances"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstances"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -250,11 +226,9 @@ func NewVirtAPIMutatingWebhookConfiguration(installNamespace string) *admissionr
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Create,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstancemigrations"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstancemigrations"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -274,17 +248,15 @@ func NewVirtAPIMutatingWebhookConfiguration(installNamespace string) *admissionr
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Create,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{clonebase.GroupName},
-						APIVersions: clonebase.ApiSupportedWebhookVersions,
-						Resources:   []string{clonebase.ResourceVMClonePlural},
-					},
+					APIGroups:   []string{clonebase.GroupName},
+					APIVersions: clonebase.ApiSupportedWebhookVersions,
+					Resources:   []string{clonebase.ResourceVMClonePlural},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
 						Namespace: installNamespace,
 						Name:      VirtApiServiceName,
-						Path:      pointer.P(VMCloneCreateMutatePath),
+						Path:      new(VMCloneCreateMutatePath),
 					},
 				},
 			},
@@ -319,19 +291,15 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 	failurePolicy := admissionregistrationv1.Fail
 
 	return &admissionregistrationv1.ValidatingWebhookConfiguration{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
-			Kind:       "ValidatingWebhookConfiguration",
+		APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
+		Kind:       "ValidatingWebhookConfiguration",
+		Name:       VirtAPIValidatingWebhookName,
+		Labels: map[string]string{
+			virtv1.AppLabel:       VirtAPIValidatingWebhookName,
+			virtv1.ManagedByLabel: virtv1.ManagedByLabelOperatorValue,
 		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: VirtAPIValidatingWebhookName,
-			Labels: map[string]string{
-				virtv1.AppLabel:       VirtAPIValidatingWebhookName,
-				virtv1.ManagedByLabel: virtv1.ManagedByLabelOperatorValue,
-			},
-			Annotations: map[string]string{
-				certificatesSecretAnnotationKey: VirtApiCertSecretName,
-			},
+		Annotations: map[string]string{
+			certificatesSecretAnnotationKey: VirtApiCertSecretName,
 		},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
 			{
@@ -346,11 +314,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.OperationAll,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{""},
-						APIVersions: []string{"v1"},
-						Resources:   []string{"pods/eviction"},
-					},
+					APIGroups:   []string{""},
+					APIVersions: []string{"v1"},
+					Resources:   []string{"pods/eviction"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -377,11 +343,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.OperationAll,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{""},
-						APIVersions: []string{"v1"},
-						Resources:   []string{"pods/eviction"},
-					},
+					APIGroups:   []string{""},
+					APIVersions: []string{"v1"},
+					Resources:   []string{"pods/eviction"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -407,11 +371,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Create,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstances"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstances"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -431,11 +393,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstances"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstances"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -456,11 +416,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachines"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachines"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -481,11 +439,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstancereplicasets"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstancereplicasets"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -506,11 +462,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{poolv1.SchemeGroupVersion.Group},
-						APIVersions: []string{poolv1.SchemeGroupVersion.Version},
-						Resources:   []string{"virtualmachinepools"},
-					},
+					APIGroups:   []string{poolv1.SchemeGroupVersion.Group},
+					APIVersions: []string{poolv1.SchemeGroupVersion.Version},
+					Resources:   []string{"virtualmachinepools"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -531,11 +485,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstancepresets"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstancepresets"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -555,11 +507,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Create,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstancemigrations"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstancemigrations"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -579,11 +529,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources:   []string{"virtualmachineinstancemigrations"},
-					},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources:   []string{"virtualmachineinstancemigrations"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -604,11 +552,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{snapshotv1.SchemeGroupVersion.Group},
-						APIVersions: []string{snapshotv1.SchemeGroupVersion.Version},
-						Resources:   []string{"virtualmachinesnapshots"},
-					},
+					APIGroups:   []string{snapshotv1.SchemeGroupVersion.Group},
+					APIVersions: []string{snapshotv1.SchemeGroupVersion.Version},
+					Resources:   []string{"virtualmachinesnapshots"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -629,11 +575,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{snapshotv1.SchemeGroupVersion.Group},
-						APIVersions: []string{snapshotv1.SchemeGroupVersion.Version},
-						Resources:   []string{"virtualmachinerestores"},
-					},
+					APIGroups:   []string{snapshotv1.SchemeGroupVersion.Group},
+					APIVersions: []string{snapshotv1.SchemeGroupVersion.Version},
+					Resources:   []string{"virtualmachinerestores"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -654,11 +598,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{backupv1.SchemeGroupVersion.Group},
-						APIVersions: []string{backupv1.SchemeGroupVersion.Version},
-						Resources:   []string{"virtualmachinebackups"},
-					},
+					APIGroups:   []string{backupv1.SchemeGroupVersion.Group},
+					APIVersions: []string{backupv1.SchemeGroupVersion.Version},
+					Resources:   []string{"virtualmachinebackups"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -679,11 +621,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{backupv1.SchemeGroupVersion.Group},
-						APIVersions: []string{backupv1.SchemeGroupVersion.Version},
-						Resources:   []string{"virtualmachinebackuptrackers"},
-					},
+					APIGroups:   []string{backupv1.SchemeGroupVersion.Group},
+					APIVersions: []string{backupv1.SchemeGroupVersion.Version},
+					Resources:   []string{"virtualmachinebackuptrackers"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -704,11 +644,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{exportv1.SchemeGroupVersion.Group},
-						APIVersions: []string{exportv1.SchemeGroupVersion.Version},
-						Resources:   []string{"virtualmachineexports"},
-					},
+					APIGroups:   []string{exportv1.SchemeGroupVersion.Group},
+					APIVersions: []string{exportv1.SchemeGroupVersion.Version},
+					Resources:   []string{"virtualmachineexports"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -729,13 +667,11 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
-						APIVersions: []string{
-							instancetypev1beta1.SchemeGroupVersion.Version,
-						},
-						Resources: []string{instancetype.PluralResourceName},
+					APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
+					APIVersions: []string{
+						instancetypev1beta1.SchemeGroupVersion.Version,
 					},
+					Resources: []string{instancetype.PluralResourceName},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -756,13 +692,11 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
-						APIVersions: []string{
-							instancetypev1beta1.SchemeGroupVersion.Version,
-						},
-						Resources: []string{instancetype.ClusterPluralResourceName},
+					APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
+					APIVersions: []string{
+						instancetypev1beta1.SchemeGroupVersion.Version,
 					},
+					Resources: []string{instancetype.ClusterPluralResourceName},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -783,13 +717,11 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
-						APIVersions: []string{
-							instancetypev1beta1.SchemeGroupVersion.Version,
-						},
-						Resources: []string{instancetype.PluralPreferenceResourceName},
+					APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
+					APIVersions: []string{
+						instancetypev1beta1.SchemeGroupVersion.Version,
 					},
+					Resources: []string{instancetype.PluralPreferenceResourceName},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -810,13 +742,11 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
-						APIVersions: []string{
-							instancetypev1beta1.SchemeGroupVersion.Version,
-						},
-						Resources: []string{instancetype.ClusterPluralPreferenceResourceName},
+					APIGroups: []string{instancetypev1beta1.SchemeGroupVersion.Group},
+					APIVersions: []string{
+						instancetypev1beta1.SchemeGroupVersion.Version,
 					},
+					Resources: []string{instancetype.ClusterPluralPreferenceResourceName},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -837,14 +767,12 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{core.GroupName},
-						APIVersions: virtv1.ApiSupportedWebhookVersions,
-						Resources: []string{
-							"virtualmachines/status",
-							"virtualmachineinstancereplicasets/status",
-							"virtualmachineinstancemigrations/status",
-						},
+					APIGroups:   []string{core.GroupName},
+					APIVersions: virtv1.ApiSupportedWebhookVersions,
+					Resources: []string{
+						"virtualmachines/status",
+						"virtualmachineinstancereplicasets/status",
+						"virtualmachineinstancemigrations/status",
 					},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
@@ -866,11 +794,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{migrationsv1.SchemeGroupVersion.Group},
-						APIVersions: []string{migrationsv1.SchemeGroupVersion.Version},
-						Resources:   []string{migrations.ResourceMigrationPolicies},
-					},
+					APIGroups:   []string{migrationsv1.SchemeGroupVersion.Group},
+					APIVersions: []string{migrationsv1.SchemeGroupVersion.Version},
+					Resources:   []string{migrations.ResourceMigrationPolicies},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -891,11 +817,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{clone.SchemeGroupVersion.Group},
-						APIVersions: []string{clone.SchemeGroupVersion.Version},
-						Resources:   []string{clonebase.ResourceVMClonePlural},
-					},
+					APIGroups:   []string{clone.SchemeGroupVersion.Group},
+					APIVersions: []string{clone.SchemeGroupVersion.Version},
+					Resources:   []string{clonebase.ResourceVMClonePlural},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -916,11 +840,9 @@ func NewVirtAPIValidatingWebhookConfiguration(installNamespace string) *admissio
 						admissionregistrationv1.Create,
 						admissionregistrationv1.Update,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{pluginv1alpha1.SchemeGroupVersion.Group},
-						APIVersions: plugin.ApiSupportedWebhookVersions,
-						Resources:   []string{plugin.ResourcePluginPlural},
-					},
+					APIGroups:   []string{pluginv1alpha1.SchemeGroupVersion.Group},
+					APIVersions: plugin.ApiSupportedWebhookVersions,
+					Resources:   []string{plugin.ResourcePluginPlural},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{
@@ -1028,19 +950,15 @@ func NewVirtLauncherPodMutatingWebhookConfiguration(installNamespace string) *ad
 	reinvocationPolicy := admissionregistrationv1.IfNeededReinvocationPolicy
 
 	return &admissionregistrationv1.MutatingWebhookConfiguration{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
-			Kind:       "MutatingWebhookConfiguration",
+		APIVersion: admissionregistrationv1.SchemeGroupVersion.String(),
+		Kind:       "MutatingWebhookConfiguration",
+		Name:       VirtLauncherPodMutatingWebhookName,
+		Labels: map[string]string{
+			virtv1.AppLabel:       VirtLauncherPodMutatingWebhookName,
+			virtv1.ManagedByLabel: virtv1.ManagedByLabelOperatorValue,
 		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: VirtLauncherPodMutatingWebhookName,
-			Labels: map[string]string{
-				virtv1.AppLabel:       VirtLauncherPodMutatingWebhookName,
-				virtv1.ManagedByLabel: virtv1.ManagedByLabelOperatorValue,
-			},
-			Annotations: map[string]string{
-				certificatesSecretAnnotationKey: VirtApiCertSecretName,
-			},
+		Annotations: map[string]string{
+			certificatesSecretAnnotationKey: VirtApiCertSecretName,
 		},
 		Webhooks: []admissionregistrationv1.MutatingWebhook{
 			{
@@ -1054,11 +972,9 @@ func NewVirtLauncherPodMutatingWebhookConfiguration(installNamespace string) *ad
 					Operations: []admissionregistrationv1.OperationType{
 						admissionregistrationv1.Create,
 					},
-					Rule: admissionregistrationv1.Rule{
-						APIGroups:   []string{""},
-						APIVersions: []string{"v1"},
-						Resources:   []string{"pods"},
-					},
+					APIGroups:   []string{""},
+					APIVersions: []string{"v1"},
+					Resources:   []string{"pods"},
 				}},
 				ClientConfig: admissionregistrationv1.WebhookClientConfig{
 					Service: &admissionregistrationv1.ServiceReference{

@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 
 	v1 "kubevirt.io/api/core/v1"
 	api2 "kubevirt.io/client-go/api"
@@ -53,7 +54,6 @@ import (
 	diskutils "kubevirt.io/kubevirt/pkg/ephemeral-disk-utils"
 	"kubevirt.io/kubevirt/pkg/libvmi"
 	libvmistatus "kubevirt.io/kubevirt/pkg/libvmi/status"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/safepath"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
@@ -73,6 +73,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		virtClient     *kubecli.MockKubevirtClient
 		virtfakeClient *kubevirtfake.Clientset
 		controller     *MigrationSourceController
+		arbiter        *Arbiter
 		mockQueue      *testutils.MockWorkQueue[string]
 
 		vmiTestUUID types.UID
@@ -110,7 +111,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 	}
 
 	sanityExecute := func() {
-		controllertesting.SanityExecute(controller, []cache.Store{
+		controllertesting.SanityExecute(arbiter, []cache.Store{
 			controller.domainStore, controller.vmiStore,
 		}, Default)
 	}
@@ -155,12 +156,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		virtfakeClient = kubevirtfake.NewSimpleClientset()
 		ctrl := gomock.NewController(GinkgoT())
 		virtClient = kubecli.NewMockKubevirtClient(ctrl)
-		virtClient.EXPECT().VirtualMachineInstance(metav1.NamespaceDefault).Return(virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault)).AnyTimes()
-		kv := &v1.KubeVirtConfiguration{
-			DeveloperConfiguration: &v1.DeveloperConfiguration{
-				FeatureGates: []string{featuregate.PasstBinding},
-			},
-		}
+		virtClient.EXPECT().GeneratedKubeVirtClient().Return(virtfakeClient).AnyTimes()
+		kv := &v1.KubeVirtConfiguration{}
 		config, _, _ := testutils.NewFakeClusterConfigUsingKVConfig(kv)
 
 		Expect(os.MkdirAll(filepath.Join(vmiShareDir, "dev"), 0755)).To(Succeed())
@@ -187,6 +184,11 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			recorder,
 			virtClient,
 			host,
+			workqueue.NewTypedRateLimitingQueueWithConfig(
+				workqueue.DefaultTypedControllerRateLimiter[string](),
+				workqueue.TypedRateLimitingQueueConfig[string]{Name: "virt-handler-source"},
+			),
+			virtcontroller.NewUIDTrackingControllerExpectations(virtcontroller.NewControllerExpectations()),
 			launcherClientManager,
 			vmiInformer,
 			domainInformer,
@@ -210,6 +212,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 
 		mockQueue = testutils.NewMockWorkQueue(controller.queue)
 		controller.queue = mockQueue
+		arbiter = newTestArbiter(controller.BaseController, map[role]vmiController{roleSource: controller})
 
 		wg.Add(1)
 
@@ -250,12 +253,12 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			// are set by the older migration controller can be read by the updated virt-handler, without
 			// panic.
 			var migrationConfiguration = &v1.VMIMConfigurationOptions{
-				BandwidthPerMigration:   pointer.P(resource.MustParse("0Mi")),
-				ProgressTimeout:         pointer.P(int64(150)),
-				AllowAutoConverge:       pointer.P(false),
-				CompletionTimeoutPerGiB: pointer.P(int64(50)),
-				UnsafeMigrationOverride: pointer.P(false),
-				AllowPostCopy:           pointer.P(true),
+				BandwidthPerMigration:   new(resource.MustParse("0Mi")),
+				ProgressTimeout:         new(int64(150)),
+				AllowAutoConverge:       new(false),
+				CompletionTimeoutPerGiB: new(int64(50)),
+				UnsafeMigrationOverride: new(false),
+				AllowPostCopy:           new(true),
 			}
 			vmi := api2.NewMinimalVMI("testvmi")
 			vmi.UID = vmiTestUUID
@@ -294,7 +297,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 				AllowWorkloadDisruption:  true,
 				AllowAutoConverge:        false,
 				StallDetectorOptions:     nil,
-				ParallelMigrationThreads: pointer.P(parallelMultifdMigrationThreads),
+				ParallelMigrationThreads: new(parallelMultifdMigrationThreads),
 			}
 			client.EXPECT().MigrateVirtualMachine(vmi, expectedOptions)
 			sanityExecute()
@@ -302,12 +305,13 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		})
 	})
 	Context("setMigrationProgressStatus", func() {
-		newDomainMigrationKubevirtMetadata := func(miguid types.UID, end *metav1.Time, completed, failed bool, mode v1.MigrationMode) *api.Domain {
+		newDomainMigrationKubevirtMetadata := func(miguid types.UID, end *metav1.Time, failed bool, mode v1.MigrationMode) *api.Domain {
 			d := api.NewMinimalDomainWithUUID("test", "1234")
 			d.Spec.Metadata.KubeVirt.Migration = &api.MigrationMetadata{
 				UID:          miguid,
 				EndTimestamp: end,
 				Failed:       failed,
+				Mode:         mode,
 			}
 			return d
 		}
@@ -322,30 +326,30 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 				libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{}),
 			))), api.NewMinimalDomain("test")),
 			Entry("without any migration state", libvmi.New(libvmistatus.WithStatus(libvmistatus.New())),
-				newDomainMigrationKubevirtMetadata("1234", nil, false, false, v1.MigrationPreCopy)),
+				newDomainMigrationKubevirtMetadata("1234", nil, false, v1.MigrationPreCopy)),
 			Entry("when the source of the migration is running on the other node", libvmi.New(libvmistatus.WithStatus(libvmistatus.New(libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{
 				MigrationUID:      "1234",
 				SourceNode:        "othernode",
 				TargetNodeAddress: host,
 				Completed:         false,
-			})))), newDomainMigrationKubevirtMetadata("1234", nil, false, false, v1.MigrationPreCopy)),
+			})))), newDomainMigrationKubevirtMetadata("1234", nil, false, v1.MigrationPreCopy)),
 			Entry("when the migration UID in the metadata doesn't correspond to the one in the status", libvmi.New(libvmistatus.WithStatus(libvmistatus.New(libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{
 				MigrationUID:      "4321",
 				SourceNode:        host,
 				TargetNodeAddress: host,
 				Completed:         false,
-			})))), newDomainMigrationKubevirtMetadata("1234", nil, false, false, v1.MigrationPreCopy)),
+			})))), newDomainMigrationKubevirtMetadata("1234", nil, false, v1.MigrationPreCopy)),
 			Entry("when the migration is marked as completed in the VMI", libvmi.New(libvmistatus.WithStatus(libvmistatus.New(libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{
 				MigrationUID:      "1234",
 				SourceNode:        host,
 				TargetNodeAddress: "othernode",
 				Completed:         true,
-			})))), newDomainMigrationKubevirtMetadata("1234", nil, true, false, v1.MigrationPreCopy)),
+			})))), newDomainMigrationKubevirtMetadata("1234", new(metav1.Now()), false, v1.MigrationPreCopy)),
 		)
 
 		It("should set the vmi migration state to the same state as the metadata", func() {
-			d := newDomainMigrationKubevirtMetadata("1234", pointer.P(metav1.NewTime(time.Now())),
-				true, false, v1.MigrationPreCopy)
+			d := newDomainMigrationKubevirtMetadata("1234", new(metav1.NewTime(time.Now())),
+				false, v1.MigrationPreCopy)
 			vmi := libvmi.New(libvmistatus.WithStatus(libvmistatus.New(
 				libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{
 					MigrationUID:      "1234",
@@ -361,8 +365,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		})
 
 		It("should send an event if the migration failed", func() {
-			d := newDomainMigrationKubevirtMetadata("1234", pointer.P(metav1.NewTime(time.Now())),
-				true, true, v1.MigrationPreCopy)
+			d := newDomainMigrationKubevirtMetadata("1234", new(metav1.NewTime(time.Now())),
+				true, v1.MigrationPreCopy)
 			vmi := libvmi.New(libvmistatus.WithStatus(libvmistatus.New(
 				libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{
 					MigrationUID:      "1234",
@@ -689,11 +693,11 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 					Expect(*options.ParallelMigrationThreads).To(Equal(parallelMultifdMigrationThreads))
 				}).Times(1).Return(nil)
 
-				controller.Execute()
+				arbiter.Execute()
 				testutils.ExpectEvent(recorder, VMIMigrating)
 			},
 				Entry("with a nil CPU quantity", nil),
-				Entry("with a zero CPU quantity", pointer.P(resource.MustParse("0"))),
+				Entry("with a zero CPU quantity", new(resource.MustParse("0"))),
 			)
 
 			DescribeTable("should not configure multiple threads", func(vmiLimits k8sv1.ResourceList, cpu *v1.CPU) {
@@ -704,7 +708,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 					Expect(options.ParallelMigrationThreads).To(BeNil())
 				}).Times(1).Return(nil)
 
-				controller.Execute()
+				arbiter.Execute()
 				testutils.ExpectEvent(recorder, VMIMigrating)
 			},
 				Entry("if CPU is limited", k8sv1.ResourceList{k8sv1.ResourceCPU: resource.MustParse("4")}, nil),
@@ -716,7 +720,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 	It("should put StallDetectorOptions on the wire when MigrationStallDetection feature gate is enabled", func() {
 		kv := &v1.KubeVirtConfiguration{
 			DeveloperConfiguration: &v1.DeveloperConfiguration{
-				FeatureGates: []string{featuregate.PasstBinding, featuregate.MigrationStallDetection},
+				FeatureGates: []string{featuregate.MigrationStallDetection},
 			},
 		}
 		controller.clusterConfig, _, _ = testutils.NewFakeClusterConfigUsingKVConfig(kv)
@@ -791,16 +795,16 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			MigrationUID:                   "123",
 			TargetDirectMigrationNodePorts: map[string]int{"49152": 12132},
 			VMIMConfigurationOptions: &v1.VMIMConfigurationOptions{
-				BandwidthPerMigration:   pointer.P(resource.MustParse("0Mi")),
-				ProgressTimeout:         pointer.P(int64(150)),
-				CompletionTimeoutPerGiB: pointer.P(int64(150)),
-				UnsafeMigrationOverride: pointer.P(false),
-				AllowAutoConverge:       pointer.P(false),
-				AllowPostCopy:           pointer.P(false),
+				BandwidthPerMigration:   new(resource.MustParse("0Mi")),
+				ProgressTimeout:         new(int64(150)),
+				CompletionTimeoutPerGiB: new(int64(150)),
+				UnsafeMigrationOverride: new(false),
+				AllowAutoConverge:       new(false),
+				AllowPostCopy:           new(false),
 				ExperimentalMigrationOptions: &v1.ExperimentalMigrationOptions{
 					DowntimeTuning: &v1.DowntimeTuningOptions{
-						InitialMs: pointer.P(int64(10)),
-						Steps:     pointer.P(int32(5)),
+						InitialMs: new(int64(10)),
+						Steps:     new(int32(5)),
 					},
 				},
 			},
@@ -868,7 +872,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			MaxDowntimeMs:            virtconfig.DefaultMigrationMaxDowntimeMs,
 			UnsafeMigration:          virtconfig.DefaultUnsafeMigrationOverride,
 			AllowPostCopy:            virtconfig.MigrationAllowPostCopy,
-			ParallelMigrationThreads: pointer.P(parallelMultifdMigrationThreads),
+			ParallelMigrationThreads: new(parallelMultifdMigrationThreads),
 		}
 		client.EXPECT().MigrateVirtualMachine(vmi, options)
 		sanityExecute()
@@ -893,18 +897,14 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 				Completed:    true,
 				EndTimestamp: &now,
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:         host,
-						SyncAddress:  &syncAddress,
-						MigrationUID: "source-migration-uid",
-					},
+					Node:         host,
+					SyncAddress:  &syncAddress,
+					MigrationUID: "source-migration-uid",
 				},
 				TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:         "othernode",
-						SyncAddress:  &syncAddress,
-						MigrationUID: "target-migration-uid",
-					},
+					Node:                 "othernode",
+					SyncAddress:          &syncAddress,
+					MigrationUID:         "target-migration-uid",
 					DomainDetected:       true,
 					DomainReadyTimestamp: &now,
 				},
@@ -937,18 +937,14 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 				Completed:    false,
 				EndTimestamp: &now,
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:         host,
-						SyncAddress:  &syncAddress,
-						MigrationUID: "source-migration-uid",
-					},
+					Node:         host,
+					SyncAddress:  &syncAddress,
+					MigrationUID: "source-migration-uid",
 				},
 				TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:         "othernode",
-						SyncAddress:  &syncAddress,
-						MigrationUID: "target-migration-uid",
-					},
+					Node:                 "othernode",
+					SyncAddress:          &syncAddress,
+					MigrationUID:         "target-migration-uid",
 					DomainDetected:       true,
 					DomainReadyTimestamp: &now,
 				},
@@ -977,18 +973,14 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 				Failed:       true,
 				EndTimestamp: &now,
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:         host,
-						SyncAddress:  &syncAddress,
-						MigrationUID: "source-migration-uid",
-					},
+					Node:         host,
+					SyncAddress:  &syncAddress,
+					MigrationUID: "source-migration-uid",
 				},
 				TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:         "othernode",
-						SyncAddress:  &syncAddress,
-						MigrationUID: "target-migration-uid",
-					},
+					Node:                 "othernode",
+					SyncAddress:          &syncAddress,
+					MigrationUID:         "target-migration-uid",
 					DomainDetected:       true,
 					DomainReadyTimestamp: &now,
 				},
@@ -1011,21 +1003,17 @@ var _ = Describe("IsDecentralizedMigration", func() {
 			vmi := api2.NewMinimalVMI("testvmi")
 			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						SyncAddress: sourceSync,
-					},
+					SyncAddress: sourceSync,
 				},
 				TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						SyncAddress: targetSync,
-					},
+					SyncAddress: targetSync,
 				},
 			}
 			Expect(vmi.IsDecentralizedMigration()).To(Equal(expected))
 		},
-		Entry("source-only SyncAddress (pre-sync source)", pointer.P("10.0.0.1:9185"), nil, true),
-		Entry("target-only SyncAddress (pre-sync target)", nil, pointer.P("10.0.0.2:9185"), true),
-		Entry("both SyncAddresses set (post-sync)", pointer.P("10.0.0.1:9185"), pointer.P("10.0.0.1:9185"), true),
+		Entry("source-only SyncAddress (pre-sync source)", new("10.0.0.1:9185"), nil, true),
+		Entry("target-only SyncAddress (pre-sync target)", nil, new("10.0.0.2:9185"), true),
+		Entry("both SyncAddresses set (post-sync)", new("10.0.0.1:9185"), new("10.0.0.1:9185"), true),
 		Entry("neither SyncAddress set", nil, nil, false),
 	)
 
@@ -1033,9 +1021,7 @@ var _ = Describe("IsDecentralizedMigration", func() {
 		vmi := api2.NewMinimalVMI("testvmi")
 		vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
 			TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-				VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-					SyncAddress: pointer.P("10.0.0.1:9185"),
-				},
+				SyncAddress: new("10.0.0.1:9185"),
 			},
 		}
 		Expect(vmi.IsDecentralizedMigration()).To(BeFalse())

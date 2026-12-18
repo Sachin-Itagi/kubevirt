@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	goerror "errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,7 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/errors"
-	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
@@ -54,6 +55,7 @@ import (
 
 	"kubevirt.io/kubevirt/pkg/config"
 	"kubevirt.io/kubevirt/pkg/controller"
+	drautil "kubevirt.io/kubevirt/pkg/dra"
 	"kubevirt.io/kubevirt/pkg/executor"
 	"kubevirt.io/kubevirt/pkg/hypervisor"
 	metrics "kubevirt.io/kubevirt/pkg/monitoring/metrics/common/vmisync"
@@ -63,19 +65,20 @@ import (
 	netmigration "kubevirt.io/kubevirt/pkg/network/migration"
 	netsetup "kubevirt.io/kubevirt/pkg/network/setup"
 	netvmispec "kubevirt.io/kubevirt/pkg/network/vmispec"
+	backendstorage "kubevirt.io/kubevirt/pkg/storage/backend-storage"
 	hotplugdisk "kubevirt.io/kubevirt/pkg/storage/hotplug-disk"
 
 	pluginv1alpha1 "kubevirt.io/api/plugin/v1alpha1"
 
 	"kubevirt.io/kubevirt/pkg/safepath"
 	"kubevirt.io/kubevirt/pkg/storage/reservation"
+	"kubevirt.io/kubevirt/pkg/storage/snapshotoverlay"
 	storagetypes "kubevirt.io/kubevirt/pkg/storage/types"
 	"kubevirt.io/kubevirt/pkg/util"
 	"kubevirt.io/kubevirt/pkg/util/migrations"
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
 	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
 	"kubevirt.io/kubevirt/pkg/virt-controller/watch/topology"
-	virtcache "kubevirt.io/kubevirt/pkg/virt-handler/cache"
 	"kubevirt.io/kubevirt/pkg/virt-handler/cgroup"
 	cmdclient "kubevirt.io/kubevirt/pkg/virt-handler/cmd-client"
 	containerdisk "kubevirt.io/kubevirt/pkg/virt-handler/container-disk"
@@ -109,7 +112,6 @@ type proxyCleaner interface {
 type VirtualMachineController struct {
 	*BaseController
 	capabilities             *libvirtxml.Caps
-	virtClient               kubecli.KubevirtClient
 	containerDiskMounter     containerdisk.Mounter
 	downwardMetricsManager   downwardMetricsManager
 	hotplugVolumeMounter     hotplugvolume.VolumeMounter
@@ -122,19 +124,22 @@ type VirtualMachineController struct {
 	lastSeenPanicCount       sync.Map
 	netConf                  netconf
 	sriovHotplugExecutorPool *executor.RateLimitedExecutorPool
-	vmiExpectations          *controller.UIDTrackingControllerExpectations
 	vmiGlobalStore           cache.Store
 	multipathSocketMonitor   *multipathmonitor.MultipathSocketMonitor
 	cbtHandler               *CBTHandler
 	migrationProxy           proxyCleaner
+	getCgroupManager         cgroupManagerGetter
 }
 
-var getCgroupManager = func(vmi *v1.VirtualMachineInstance, host string, hypervisorNodeInfo hypervisor.HypervisorNodeInformation, allowEmulation bool) (cgroup.Manager, error) {
+type cgroupManagerGetter func(vmi *v1.VirtualMachineInstance, host string, hypervisorNodeInfo hypervisor.HypervisorNodeInformation, allowEmulation bool) (cgroup.Manager, error)
+
+func newCgroupManager(vmi *v1.VirtualMachineInstance, host string, hypervisorNodeInfo hypervisor.HypervisorNodeInformation, allowEmulation bool) (cgroup.Manager, error) {
 	return cgroup.NewManagerFromVM(vmi, host, hypervisorNodeInfo.GetHypervisorDevice(), allowEmulation)
 }
 
 func NewVirtualMachineController(
 	queue workqueue.TypedRateLimitingInterface[string],
+	vmiExpectations *controller.UIDTrackingControllerExpectations,
 	recorder record.EventRecorder,
 	virtClient kubecli.KubevirtClient,
 	k8sClient kubernetes.Interface,
@@ -169,8 +174,9 @@ func NewVirtualMachineController(
 		logger,
 		host,
 		recorder,
-		virtClient,
+		virtClient.GeneratedKubeVirtClient().KubevirtV1(),
 		queue,
+		vmiExpectations,
 		vmiInformer,
 		domainInformer,
 		clusterConfig,
@@ -189,7 +195,6 @@ func NewVirtualMachineController(
 	c := &VirtualMachineController{
 		BaseController:           baseCtrl,
 		capabilities:             capabilities,
-		virtClient:               virtClient,
 		containerDiskMounter:     cdMounter,
 		downwardMetricsManager:   downwardMetricsManager,
 		hotplugVolumeMounter:     hvMounter,
@@ -198,30 +203,12 @@ func NewVirtualMachineController(
 		heartBeatInterval:        1 * time.Minute,
 		netConf:                  netConf,
 		sriovHotplugExecutorPool: executor.NewRateLimitedExecutorPool(executor.NewExponentialLimitedBackoffCreator()),
-		vmiExpectations:          controller.NewUIDTrackingControllerExpectations(controller.NewControllerExpectations()),
 		vmiGlobalStore:           vmiGlobalStore,
 		multipathSocketMonitor:   multipathmonitor.NewMultipathSocketMonitor(),
 		cbtHandler:               cbtHandler,
 		pluginExecutor:           pluginExecutor,
 		migrationProxy:           migrationProxy,
-	}
-
-	_, err = vmiInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    c.addDeleteFunc,
-		DeleteFunc: c.addDeleteFunc,
-		UpdateFunc: c.updateFunc,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = domainInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    c.addDomainFunc,
-		DeleteFunc: c.deleteDomainFunc,
-		UpdateFunc: c.updateDomainFunc,
-	})
-	if err != nil {
-		return nil, err
+		getCgroupManager:         newCgroupManager,
 	}
 
 	permissions := "rw"
@@ -248,8 +235,9 @@ func NewVirtualMachineController(
 	return c, nil
 }
 
-func (c *VirtualMachineController) Run(threadiness int, stopCh chan struct{}) {
-	defer c.queue.ShutDown()
+// Run starts the node-level services the VM controller owns. The VMI work itself
+// is driven by the Arbiter, which owns the shared workqueue and its workers.
+func (c *VirtualMachineController) Run(stopCh chan struct{}) {
 	c.logger.Info("Starting virt-handler vms controller.")
 
 	go c.deviceManagerController.Run(stopCh)
@@ -258,32 +246,11 @@ func (c *VirtualMachineController) Run(threadiness int, stopCh chan struct{}) {
 
 	cache.WaitForCacheSync(stopCh, c.hasSynced)
 
-	// queue keys for previous Domains on the host that no longer exist
-	// in the cache. This ensures we perform local cleanup of deleted VMs.
-	for _, domain := range c.domainStore.List() {
-		d := domain.(*api.Domain)
-		vmiRef := v1.NewVMIReferenceWithUUID(
-			d.ObjectMeta.Namespace,
-			d.ObjectMeta.Name,
-			d.Spec.Metadata.KubeVirt.UID)
-
-		key := controller.VirtualMachineInstanceKey(vmiRef)
-
-		_, exists, _ := c.vmiStore.GetByKey(key)
-		if !exists {
-			c.queue.Add(key)
-		}
-	}
 	c.multipathSocketMonitor.Run()
 
 	heartBeatDone := c.heartBeat.Run(c.heartBeatInterval, stopCh)
 
 	go c.ioErrorRetryManager.Run(stopCh)
-
-	// Start the actual work
-	for i := 0; i < threadiness; i++ {
-		go wait.Until(c.runWorker, time.Second, stopCh)
-	}
 
 	<-heartBeatDone
 	<-stopCh
@@ -291,58 +258,13 @@ func (c *VirtualMachineController) Run(threadiness int, stopCh chan struct{}) {
 	c.logger.Info("Stopping virt-handler vms controller.")
 }
 
-func (c *VirtualMachineController) runWorker() {
-	for c.Execute() {
-	}
-}
+// execute runs the VM lifecycle loop for a VMI the Arbiter has decided this
+// controller owns. It is never called while a migration this node participates in
+// is in flight, so there is no migration gate left here.
+func (c *VirtualMachineController) execute(state *vmiState) error {
+	key, vmi, vmiExists := state.key, state.vmi, state.vmiExists
+	domain, domainExists, domainCachedUID := state.domain, state.domainExists, state.domainCachedUID
 
-func (c *VirtualMachineController) Execute() bool {
-	key, quit := c.queue.Get()
-	if quit {
-		return false
-	}
-	defer c.queue.Done(key)
-	if err := c.execute(key); err != nil {
-		c.logger.Reason(err).Infof("re-enqueuing VirtualMachineInstance %v", key)
-		c.queue.AddRateLimited(key)
-	} else {
-		c.logger.V(4).Infof("processed VirtualMachineInstance %v", key)
-		c.queue.Forget(key)
-	}
-	return true
-}
-
-func (c *VirtualMachineController) execute(key string) error {
-	vmi, vmiExists, err := c.getVMIFromCache(key)
-	if err != nil {
-		return err
-	}
-
-	if !vmiExists {
-		// the vmiInformer probably has to catch up to the domainInformer
-		// which already sees the vmi, so let's fetch it from the global
-		// vmi informer to make sure the vmi has actually been deleted
-		c.logger.V(4).Infof("fetching vmi for key %v from the global informer", key)
-		obj, exists, err := c.vmiGlobalStore.GetByKey(key)
-		if err != nil {
-			return err
-		}
-		if exists {
-			vmi = obj.(*v1.VirtualMachineInstance)
-		}
-		vmiExists = exists
-	}
-
-	if !vmiExists {
-		c.vmiExpectations.DeleteExpectations(key)
-	} else if !c.vmiExpectations.SatisfiedExpectations(key) {
-		return nil
-	}
-
-	domain, domainExists, domainCachedUID, err := c.getDomainFromCache(key)
-	if err != nil {
-		return err
-	}
 	c.logger.Object(vmi).V(4).Infof("domain exists %v", domainExists)
 
 	if !vmiExists && string(domainCachedUID) != "" {
@@ -355,7 +277,11 @@ func (c *VirtualMachineController) execute(key string) error {
 	// As a last effort, if the UID still can't be determined attempt
 	// to retrieve it from the ghost record
 	if string(vmi.UID) == "" {
-		uid := virtcache.GhostRecordGlobalStore.LastKnownUID(key)
+		namespace, name, err := cache.SplitMetaNamespaceKey(key)
+		if err != nil {
+			return err
+		}
+		uid := c.launcherClients.LastKnownUID(namespace, name)
 		if uid != "" {
 			c.logger.Object(vmi).V(3).Infof("ghost record cache provided %s as UID", uid)
 			vmi.UID = uid
@@ -395,31 +321,46 @@ func (c *VirtualMachineController) execute(key string) error {
 
 	if migrations.IsMigrating(vmi) && (vmi.Status.Phase == v1.Failed) {
 		c.logger.V(1).Infof("cleaning up VMI key %v as migration is in progress and the vmi is failed", key)
-		err = c.processVmCleanup(vmi)
-		if err != nil {
+		if err := c.processVmCleanup(vmi); err != nil {
 			return err
 		}
 	}
 
-	if vmi.DeletionTimestamp == nil && isMigrationInProgress(vmi, domain) {
-		c.logger.V(4).Infof("ignoring key %v as migration is in progress", key)
-		return nil
-	}
-
 	if vmiExists && !c.isVMIOwnedByNode(vmi) {
+		// Only clean up leftover local state (cached domain, ghost record) once
+		// the VMI's migration away from this node has terminated. NodeName and
+		// the NodeNameLabel are moved to the target node only in
+		// ackMigrationCompletion(), in the same VMI update that sets
+		// MigrationState.EndTimestamp. During an in-flight migration this node
+		// may be the migration target: !isVMIOwnedByNode(vmi) then holds for
+		// the whole migration while the incoming domain is cached locally, so
+		// relying on the isMigrationInProgress() check above (or on the domain
+		// carrying in-progress migration metadata) would be fragile. Requiring
+		// a terminated migration keeps this cleanup from ever racing a running
+		// source or target.
+		if string(domainCachedUID) != "" &&
+			!domainExists &&
+			domain == nil &&
+			vmi.Status.MigrationState != nil &&
+			vmi.Status.MigrationState.EndTimestamp != nil {
+			c.logger.Object(vmi).Info("cleaning up stale local state for vmi that migrated to another node")
+			return c.processVmCleanup(vmi)
+		}
 		c.logger.Object(vmi).V(4).Info("ignoring vmi as it is not owned by this node")
 		return nil
 	}
 
-	// Skip a migration source only while the migration is still ongoing. A decentralized
-	// source keeps IsMigrationSource()==true even once terminal, so without the IsFinal()
-	// guard sync() never runs and the source ghost record leaks - and MigrationSourceController never deletes it
-	if vmiExists && vmi.IsMigrationSource() && !vmi.IsFinal() {
-		c.logger.Object(vmi).V(4).Info("ignoring vmi as it is a migration source")
-		return nil
+	// Taking a VMI back from the migration source controller means taking back what
+	// the migration left behind on this node. A failed migration keeps the guest
+	// running here, so nothing else would stop the proxy until the VMI is finally
+	// torn down - possibly days later, and a retried migration would find the
+	// listener still up. StopSourceListener is a no-op if there is nothing to stop.
+	if migrationState := vmi.Status.MigrationState; migrationState != nil &&
+		migrationState.SourceNode == c.host && isMigrationDone(migrationState) {
+		c.migrationProxy.StopSourceListener(string(vmi.UID))
 	}
 
-	err = c.sync(key,
+	err := c.sync(key,
 		vmi.DeepCopy(),
 		vmiExists,
 		domain,
@@ -471,9 +412,7 @@ func canUpdateToUnmounted(currentPhase v1.VolumePhase) bool {
 
 func (c *VirtualMachineController) generateEventsForVolumeStatusChange(vmi *v1.VirtualMachineInstance, newStatusMap map[string]v1.VolumeStatus) {
 	newStatusMapCopy := make(map[string]v1.VolumeStatus)
-	for k, v := range newStatusMap {
-		newStatusMapCopy[k] = v
-	}
+	maps.Copy(newStatusMapCopy, newStatusMap)
 	for _, oldStatus := range vmi.Status.VolumeStatus {
 		newStatus, ok := newStatusMap[oldStatus.Name]
 		if !ok {
@@ -492,38 +431,34 @@ func (c *VirtualMachineController) generateEventsForVolumeStatusChange(vmi *v1.V
 	}
 }
 
-func (c *VirtualMachineController) updateHotplugVolumeStatus(vmi *v1.VirtualMachineInstance, volumeStatus v1.VolumeStatus, specVolumeMap map[string]struct{}) (v1.VolumeStatus, bool) {
-	needsRefresh := false
-	if volumeStatus.Target == "" {
-		needsRefresh = true
-		mounted, err := c.hotplugVolumeMounter.IsMounted(vmi, volumeStatus.Name, volumeStatus.HotplugVolume.AttachPodUID)
-		if err != nil {
-			c.logger.Object(vmi).Errorf("error occurred while checking if volume is mounted: %v", err)
-		}
-		if mounted {
-			if _, ok := specVolumeMap[volumeStatus.Name]; ok && canUpdateToMounted(volumeStatus.Phase) {
-				log.DefaultLogger().Infof("Marking volume %s as mounted in pod, it can now be attached", volumeStatus.Name)
-				// mounted, and still in spec, and in phase we can change, update status to mounted.
-				volumeStatus.Phase = v1.HotplugVolumeMounted
-				volumeStatus.Message = fmt.Sprintf("Volume %s has been mounted in virt-launcher pod", volumeStatus.Name)
-				volumeStatus.Reason = VolumeMountedToPodReason
-			}
-		} else {
-			// Not mounted, check if the volume is in the spec, if not update status
-			if _, ok := specVolumeMap[volumeStatus.Name]; !ok && canUpdateToUnmounted(volumeStatus.Phase) {
-				log.DefaultLogger().Infof("Marking volume %s as unmounted from pod, it can now be detached", volumeStatus.Name)
-				// Not mounted.
-				volumeStatus.Phase = v1.HotplugVolumeUnMounted
-				volumeStatus.Message = fmt.Sprintf("Volume %s has been unmounted from virt-launcher pod", volumeStatus.Name)
-				volumeStatus.Reason = VolumeUnMountedFromPodReason
-			}
-		}
-	} else {
-		// Successfully attached to VM.
+func (c *VirtualMachineController) updateHotplugVolumeStatus(vmi *v1.VirtualMachineInstance, volumeStatus v1.VolumeStatus, specVolumes sets.Set[string]) (v1.VolumeStatus, bool) {
+	if volumeStatus.Target != "" {
 		volumeStatus.Phase = v1.VolumeReady
 		volumeStatus.Message = fmt.Sprintf("Successfully attach hotplugged volume %s to VM", volumeStatus.Name)
 		volumeStatus.Reason = VolumeReadyReason
+		return volumeStatus, false
 	}
+
+	mounted, err := c.hotplugVolumeMounter.IsMounted(vmi, volumeStatus.Name, volumeStatus.HotplugVolume.AttachPodUID)
+	if err != nil {
+		c.logger.Object(vmi).Errorf("error occurred while checking if volume is mounted: %v", err)
+	}
+
+	inSpec := specVolumes.Has(volumeStatus.Name)
+	switch {
+	case mounted && inSpec && canUpdateToMounted(volumeStatus.Phase):
+		log.DefaultLogger().Infof("Marking volume %s as mounted in pod, it can now be attached", volumeStatus.Name)
+		volumeStatus.Phase = v1.HotplugVolumeMounted
+		volumeStatus.Message = fmt.Sprintf("Volume %s has been mounted in virt-launcher pod", volumeStatus.Name)
+		volumeStatus.Reason = VolumeMountedToPodReason
+	case !mounted && !inSpec && canUpdateToUnmounted(volumeStatus.Phase):
+		log.DefaultLogger().Infof("Marking volume %s as unmounted from pod, it can now be detached", volumeStatus.Name)
+		volumeStatus.Phase = v1.HotplugVolumeUnMounted
+		volumeStatus.Message = fmt.Sprintf("Volume %s has been unmounted from virt-launcher pod", volumeStatus.Name)
+		volumeStatus.Reason = VolumeUnMountedFromPodReason
+	}
+
+	needsRefresh := !inSpec || !storagetypes.IsMountedDirectoryVolume(vmi, &volumeStatus)
 	return volumeStatus, needsRefresh
 }
 
@@ -544,12 +479,12 @@ func (c *VirtualMachineController) updateVolumeStatusesFromDomain(vmi *v1.Virtua
 			}
 		}
 	}
-	specVolumeMap := make(map[string]struct{})
+	specVolumes := sets.New[string]()
 	for _, volume := range vmi.Spec.Volumes {
-		specVolumeMap[volume.Name] = struct{}{}
+		specVolumes.Insert(volume.Name)
 	}
 	for _, utilityVolume := range vmi.Spec.UtilityVolumes {
-		specVolumeMap[utilityVolume.Name] = struct{}{}
+		specVolumes.Insert(utilityVolume.Name)
 	}
 	newStatusMap := make(map[string]v1.VolumeStatus)
 	var newStatuses []v1.VolumeStatus
@@ -561,7 +496,7 @@ func (c *VirtualMachineController) updateVolumeStatusesFromDomain(vmi *v1.Virtua
 		volumeStatus.Target = diskDeviceMap[volumeStatus.Name]
 		if volumeStatus.HotplugVolume != nil {
 			hasHotplug = true
-			volumeStatus, tmpNeedsRefresh = c.updateHotplugVolumeStatus(vmi, volumeStatus, specVolumeMap)
+			volumeStatus, tmpNeedsRefresh = c.updateHotplugVolumeStatus(vmi, volumeStatus, specVolumes)
 			needsRefresh = needsRefresh || tmpNeedsRefresh
 		}
 		if volumeStatus.MemoryDumpVolume != nil {
@@ -983,6 +918,7 @@ func (c *VirtualMachineController) updateVMIStatusFromDomain(vmi *v1.VirtualMach
 
 func (c *VirtualMachineController) updateVMIConditions(vmi *v1.VirtualMachineInstance, domain *api.Domain, condManager *controller.VirtualMachineInstanceConditionManager) error {
 	c.updateAccessCredentialConditions(vmi, domain, condManager)
+	snapshotoverlay.UpdateVMIStatus(vmi, domain, condManager)
 	c.updateLiveMigrationConditions(vmi, condManager)
 	err := c.updateGuestAgentConditions(vmi, guestAgentConnected(domain), condManager)
 	if err != nil {
@@ -1031,7 +967,7 @@ func (c *VirtualMachineController) updateVMIStatus(oldStatus *v1.VirtualMachineI
 	if !equality.Semantic.DeepEqual(*oldStatus, vmi.Status) {
 		key := controller.VirtualMachineInstanceKey(vmi)
 		c.vmiExpectations.SetExpectations(key, 1, 0)
-		_, err := c.virtClient.VirtualMachineInstance(vmi.ObjectMeta.Namespace).Update(context.Background(), vmi, metav1.UpdateOptions{})
+		_, err := c.vmiClient.VirtualMachineInstances(vmi.ObjectMeta.Namespace).Update(context.Background(), vmi, metav1.UpdateOptions{})
 		if err != nil {
 			c.vmiExpectations.SetExpectations(key, 0, 0)
 			return err
@@ -1060,8 +996,7 @@ type virtLauncherCriticalSecurebootError struct {
 func (e *virtLauncherCriticalSecurebootError) Error() string { return e.msg }
 
 func (c *VirtualMachineController) handleSyncError(vmi *v1.VirtualMachineInstance, condManager *controller.VirtualMachineInstanceConditionManager, syncError error) {
-	var criticalNetErr *neterrors.CriticalNetworkError
-	if goerror.As(syncError, &criticalNetErr) {
+	if _, ok := goerror.AsType[*neterrors.CriticalNetworkError](syncError); ok {
 		c.logger.Errorf("virt-launcher crashed due to a network error. Updating VMI %s status to Failed", vmi.Name)
 		vmi.Status.Phase = v1.Failed
 	}
@@ -1156,6 +1091,10 @@ func (c *VirtualMachineController) calculateLiveMigrationCondition(vmi *v1.Virtu
 		return newNonMigratableCondition(reason, v1.VirtualMachineInstanceReasonHostDeviceNotMigratable), isBlockMigration
 	}
 
+	if c.cpusFromDRA(vmi) {
+		return newNonMigratableCondition(cpuDRANotMigratableMessage, v1.VirtualMachineInstanceReasonCPUDRANotMigratable), isBlockMigration
+	}
+
 	if util.IsSEVVMI(vmi) {
 		return newNonMigratableCondition("VMI uses SEV", v1.VirtualMachineInstanceReasonSEVNotMigratable), isBlockMigration
 	} else if util.IsTDXVMI(vmi) {
@@ -1174,8 +1113,19 @@ func (c *VirtualMachineController) calculateLiveMigrationCondition(vmi *v1.Virtu
 		return newNonMigratableCondition("VMI uses hyperv passthrough", v1.VirtualMachineInstanceReasonHypervPassthroughNotMigratable), isBlockMigration
 	}
 
+	if reason, ok := vmStateBlocksLiveMigration(vmi); ok {
+		return newNonMigratableCondition(reason, v1.VirtualMachineInstanceReasonVirtualMachineStateNotMigratable), isBlockMigration
+	}
+
 	if blockErr != nil {
 		return newNonMigratableCondition(blockErr.Error(), v1.VirtualMachineInstanceReasonDisksNotMigratable), isBlockMigration
+	}
+
+	// Last, so a permanent reason is reported ahead of this transient one.
+	if controller.NewVirtualMachineInstanceConditionManager().
+		HasConditionWithStatus(vmi, v1.VirtualMachineInstanceOverlaySnapshotActive, k8sv1.ConditionTrue) {
+		return newNonMigratableCondition("VMI disks are on snapshot overlays",
+			v1.VirtualMachineInstanceReasonSnapshotOverlaysNotMigratable), isBlockMigration
 	}
 
 	return &v1.VirtualMachineInstanceCondition{
@@ -1194,6 +1144,16 @@ func isMdevGPU(gpu v1.GPU, config *v1.KubeVirtConfiguration) bool {
 		}
 	}
 	return false
+}
+
+// CPU DRA is not supported for live migration yet.
+const cpuDRANotMigratableMessage = "VMI CPUs are provisioned through DRA"
+
+// cpusFromDRA reports whether this VMI draws its CPUs from a CPU ResourceClaim rather than from
+// kubelet's CPU manager. It reads the CPUsWithDRA feature gate on each sync, so that gate has to
+// stay enabled for the duration of a live migration.
+func (c *VirtualMachineController) cpusFromDRA(vmi *v1.VirtualMachineInstance) bool {
+	return drautil.CPUsFromDRA(vmi, c.clusterConfig.CPUsWithDRAGateEnabled())
 }
 
 func vmiContainsNonMigratablePCIHostDevices(vmi *v1.VirtualMachineInstance, config *virtconfig.ClusterConfig) (string, bool) {
@@ -1215,6 +1175,21 @@ func vmiContainsNonMigratablePCIHostDevices(vmi *v1.VirtualMachineInstance, conf
 	}
 
 	return "", false
+}
+
+// vmStateBlocksLiveMigration reports whether an RWO VirtualMachineState PVC has no template to migrate it with.
+func vmStateBlocksLiveMigration(vmi *v1.VirtualMachineInstance) (string, bool) {
+	if !backendstorage.HasDeclarativeVMState(&vmi.Spec) || vmi.Spec.VirtualMachineState.VolumeClaimTemplate != nil {
+		return "", false
+	}
+
+	volStatus := vmi.Status.VirtualMachineStateVolume
+	if volStatus != nil && volStatus.PersistentVolumeClaimInfo != nil &&
+		storagetypes.HasSharedAccessMode(volStatus.PersistentVolumeClaimInfo.AccessModes) {
+		return "", false
+	}
+
+	return "VirtualMachineState PVC is RWO and referenced through source only; add a volumeClaimTemplate to allow live migration", true
 }
 
 type multipleNonMigratableCondition struct {
@@ -1275,6 +1250,10 @@ func (c *VirtualMachineController) calculateLiveStorageMigrationCondition(vmi *v
 		multiCond.addNonMigratableCondition(v1.VirtualMachineInstanceReasonHostDeviceNotMigratable, reason)
 	}
 
+	if c.cpusFromDRA(vmi) {
+		multiCond.addNonMigratableCondition(v1.VirtualMachineInstanceReasonCPUDRANotMigratable, cpuDRANotMigratableMessage)
+	}
+
 	if util.IsSEVVMI(vmi) {
 		multiCond.addNonMigratableCondition(v1.VirtualMachineInstanceReasonSEVNotMigratable, "VMI uses SEV")
 	} else if util.IsTDXVMI(vmi) {
@@ -1291,6 +1270,10 @@ func (c *VirtualMachineController) calculateLiveStorageMigrationCondition(vmi *v
 
 	if vmiFeatures := vmi.Spec.Domain.Features; vmiFeatures != nil && vmiFeatures.HypervPassthrough != nil && *vmiFeatures.HypervPassthrough.Enabled {
 		multiCond.addNonMigratableCondition(v1.VirtualMachineInstanceReasonHypervPassthroughNotMigratable, "VMI uses hyperv passthrough")
+	}
+
+	if reason, ok := vmStateBlocksLiveMigration(vmi); ok {
+		multiCond.addNonMigratableCondition(v1.VirtualMachineInstanceReasonVirtualMachineStateNotMigratable, reason)
 	}
 
 	return multiCond.generateStorageLiveMigrationCondition()
@@ -1529,7 +1512,7 @@ func (c *VirtualMachineController) processVmCleanup(vmi *v1.VirtualMachineInstan
 
 	// UnmountAll does the cleanup on the "best effort" basis: it is
 	// safe to pass a nil cgroupManager.
-	cgroupManager, _ := getCgroupManager(vmi, c.host, c.hypervisorNodeInfo, c.clusterConfig.AllowEmulation())
+	cgroupManager, _ := c.getCgroupManager(vmi, c.host, c.hypervisorNodeInfo, c.clusterConfig.AllowEmulation())
 	if err := c.hotplugVolumeMounter.UnmountAll(vmi, cgroupManager); err != nil {
 		return err
 	}
@@ -1626,10 +1609,7 @@ func (c *VirtualMachineController) hasGracePeriodExpired(terminationGracePeriod 
 		return hasExpired, timeLeft
 	}
 
-	timeLeft = gracePeriod - diff
-	if timeLeft < 1 {
-		timeLeft = 1
-	}
+	timeLeft = max(gracePeriod-diff, 1)
 	return hasExpired, timeLeft
 }
 
@@ -1749,13 +1729,7 @@ func (c *VirtualMachineController) processVmDelete(vmi *v1.VirtualMachineInstanc
 }
 
 func (c *VirtualMachineController) isVMIOwnedByNode(vmi *v1.VirtualMachineInstance) bool {
-	nodeName, ok := vmi.Labels[v1.NodeNameLabel]
-
-	if ok && nodeName != "" && nodeName == c.host {
-		return true
-	}
-
-	return vmi.Status.NodeName != "" && vmi.Status.NodeName == c.host
+	return vmiOwnedByNode(vmi, c.host)
 }
 
 func (c *VirtualMachineController) checkNetworkInterfacesForMigration(vmi *v1.VirtualMachineInstance) error {
@@ -1850,7 +1824,7 @@ func (c *VirtualMachineController) vmUpdateHelperDefault(vmi *v1.VirtualMachineI
 
 	preallocatedVolumes := c.getPreallocatedVolumes(vmi)
 
-	cgroupManager, err := getCgroupManager(vmi, c.host, c.hypervisorNodeInfo, c.clusterConfig.AllowEmulation())
+	cgroupManager, err := c.getCgroupManager(vmi, c.host, c.hypervisorNodeInfo, c.clusterConfig.AllowEmulation())
 	if err != nil {
 		return err
 	}
@@ -1985,7 +1959,9 @@ func (c *VirtualMachineController) handleStartingVMI(
 		}
 	}
 
-	if !c.hotplugVolumesReady(vmi) {
+	// The scratch volume is hotplugged after the VMI is created. The domain must
+	// not start on the base images its overlays still shadow
+	if snapshotoverlay.AwaitingRecoveryScratch(vmi) || !c.hotplugVolumesReady(vmi) {
 		c.queue.AddAfter(controller.VirtualMachineInstanceKey(vmi), time.Second*1)
 		return false, nil
 	}
@@ -1995,6 +1971,11 @@ func (c *VirtualMachineController) handleStartingVMI(
 	}
 
 	if err := c.setupDevicesOwnerships(vmi, c.recorder); err != nil {
+		if goerror.Is(err, ErrWaitingForVirtioFSSocket) {
+			c.logger.Object(vmi).V(4).Infof("waiting for virtiofs socket to be created")
+			c.queue.AddAfter(controller.VirtualMachineInstanceKey(vmi), time.Second*1)
+			return false, nil
+		}
 		return false, err
 	}
 
@@ -2302,55 +2283,6 @@ func (c *VirtualMachineController) calculateVmPhaseForStatusReason(domain *api.D
 		}
 	}
 	return vmi.Status.Phase, nil
-}
-
-func (c *VirtualMachineController) addDeleteFunc(obj interface{}) {
-	key, err := controller.KeyFunc(obj)
-	if err == nil {
-		c.vmiExpectations.SetExpectations(key, 0, 0)
-		c.queue.Add(key)
-	}
-}
-
-func (c *VirtualMachineController) updateFunc(_, new interface{}) {
-	key, err := controller.KeyFunc(new)
-	if err == nil {
-		c.vmiExpectations.SetExpectations(key, 0, 0)
-		c.queue.Add(key)
-	}
-}
-
-func (c *VirtualMachineController) addDomainFunc(obj interface{}) {
-	key, err := controller.KeyFunc(obj)
-	if err == nil {
-		c.queue.Add(key)
-	}
-}
-func (c *VirtualMachineController) deleteDomainFunc(obj interface{}) {
-	domain, ok := obj.(*api.Domain)
-	if !ok {
-		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
-		if !ok {
-			c.logger.Reason(fmt.Errorf("couldn't get object from tombstone %+v", obj)).Error("Failed to process delete notification")
-			return
-		}
-		domain, ok = tombstone.Obj.(*api.Domain)
-		if !ok {
-			c.logger.Reason(fmt.Errorf("tombstone contained object that is not a domain %#v", obj)).Error("Failed to process delete notification")
-			return
-		}
-	}
-	c.logger.V(3).Object(domain).Info("Domain deleted")
-	key, err := controller.KeyFunc(obj)
-	if err == nil {
-		c.queue.Add(key)
-	}
-}
-func (c *VirtualMachineController) updateDomainFunc(_, new interface{}) {
-	key, err := controller.KeyFunc(new)
-	if err == nil {
-		c.queue.Add(key)
-	}
 }
 
 func (c *VirtualMachineController) isHostModelMigratable(vmi *v1.VirtualMachineInstance) error {

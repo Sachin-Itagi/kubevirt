@@ -984,6 +984,11 @@ func (in ServiceAccountVolumeSource) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in SnapshotOverlayOptions) OpenAPIModelName() string {
+	return "io.kubevirt.api.core.v1.SnapshotOverlayOptions"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in SoundDevice) OpenAPIModelName() string {
 	return "io.kubevirt.api.core.v1.SoundDevice"
 }
@@ -1376,6 +1381,16 @@ func (in VirtualMachineStartFailure) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in VirtualMachineStateChangeRequest) OpenAPIModelName() string {
 	return "io.kubevirt.api.core.v1.VirtualMachineStateChangeRequest"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VirtualMachineStateSource) OpenAPIModelName() string {
+	return "io.kubevirt.api.core.v1.VirtualMachineStateSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VirtualMachineStateSpec) OpenAPIModelName() string {
+	return "io.kubevirt.api.core.v1.VirtualMachineStateSpec"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

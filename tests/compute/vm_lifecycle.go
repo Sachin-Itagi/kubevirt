@@ -33,7 +33,6 @@ import (
 	"kubevirt.io/client-go/kubecli"
 
 	"kubevirt.io/kubevirt/pkg/libvmi"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/tests/decorators"
 	"kubevirt.io/kubevirt/tests/framework/kubevirt"
 	"kubevirt.io/kubevirt/tests/framework/matcher"
@@ -60,7 +59,7 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Force restarting the VM with grace period of 0")
-		err = virtClient.VirtualMachine(vm.Namespace).Restart(context.Background(), vm.Name, &v1.RestartOptions{GracePeriodSeconds: pointer.P(int64(0))})
+		err = virtClient.VirtualMachine(vm.Namespace).Restart(context.Background(), vm.Name, &v1.RestartOptions{GracePeriodSeconds: new(int64(0))})
 		Expect(err).ToNot(HaveOccurred())
 
 		// Checks if the old VMI Pod still exists after the force restart
@@ -107,7 +106,7 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 		go terminationGracePeriodUpdated(done, lw.ResultChan(), updated)
 
 		By("Stopping the VM")
-		err = virtClient.VirtualMachine(vm.Namespace).Stop(context.Background(), vm.Name, &v1.StopOptions{GracePeriod: pointer.P(int64(0))})
+		err = virtClient.VirtualMachine(vm.Namespace).Stop(context.Background(), vm.Name, &v1.StopOptions{GracePeriod: new(int64(0))})
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Ensuring the VirtualMachineInstance is removed")
@@ -124,7 +123,7 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 		It("should recreate VMI on guest reboot with runStrategy Always", decorators.RebootPolicy, func() {
 			By("Creating a VM with runStrategy Always and rebootPolicy Terminate")
 			vm := libvmi.NewVirtualMachine(libvmifact.NewFedora(
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork())),
 				libvmi.WithRebootPolicy(v1.RebootPolicyTerminate),
 				libvmi.WithRunStrategy(v1.RunStrategyAlways),
@@ -160,7 +159,7 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 		DescribeTable("should not-recreate VMI on guest reboot", decorators.RebootPolicy, func(runStrategy v1.VirtualMachineRunStrategy, vmiMatcher types.GomegaMatcher) {
 			By("Creating a VM with runStrategy " + string(runStrategy) + " and rebootPolicy Terminate")
 			vm := libvmi.NewVirtualMachine(libvmifact.NewFedora(
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork())),
 				libvmi.WithRebootPolicy(v1.RebootPolicyTerminate),
 				libvmi.WithRunStrategy(runStrategy),
@@ -199,7 +198,7 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 	Context("with paused vmi", func() {
 		It("[test_id:4598][test_id:3060]should signal paused/unpaused state with condition", decorators.Conformance, decorators.WgS390x, func() {
 			vm := libvmi.NewVirtualMachine(libvmifact.NewGuestless(
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork())),
 				libvmi.WithRunStrategy(v1.RunStrategyAlways))
 			vm, err := virtClient.VirtualMachine(testsuite.GetTestNamespace(vm)).Create(context.Background(), vm, metav1.CreateOptions{})
@@ -217,9 +216,9 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 
 		It("[test_id:3085]should be stopped successfully", decorators.Conformance, func() {
 			vm := libvmi.NewVirtualMachine(libvmifact.NewGuestless(
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork()),
-				withStartStrategy(pointer.P(v1.StartStrategyPaused))),
+				withStartStrategy(new(v1.StartStrategyPaused))),
 				libvmi.WithRunStrategy(v1.RunStrategyAlways),
 			)
 			vm, err := virtClient.VirtualMachine(testsuite.GetTestNamespace(vm)).Create(context.Background(), vm, metav1.CreateOptions{})
@@ -243,9 +242,9 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 
 		It("[test_id:3229]should gracefully handle being started again", func() {
 			vm := libvmi.NewVirtualMachine(libvmifact.NewGuestless(
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork()),
-				withStartStrategy(pointer.P(v1.StartStrategyPaused))),
+				withStartStrategy(new(v1.StartStrategyPaused))),
 				libvmi.WithRunStrategy(v1.RunStrategyAlways),
 			)
 			vm, err := virtClient.VirtualMachine(testsuite.GetTestNamespace(vm)).Create(context.Background(), vm, metav1.CreateOptions{})
@@ -259,7 +258,7 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 
 		It("[test_id:3226]should be restarted successfully into unpaused state", func() {
 			vm := libvmi.NewVirtualMachine(libvmifact.NewGuestless(
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork())),
 				libvmi.WithRunStrategy(v1.RunStrategyAlways),
 			)
@@ -348,7 +347,7 @@ var _ = Describe(SIG("[rfe_id:1177][crit:medium] VirtualMachine", func() {
 			Expect(actualVMI.Status.Phase).To(BeEquivalentTo(originalVMI.Status.Phase))
 		},
 			Entry("[test_id:7529]with no other flags", nil),
-			Entry("[test_id:7604]with grace period", pointer.P[int64](10)),
+			Entry("[test_id:7604]with grace period", new(int64(10))),
 		)
 
 		It("[test_id:7528]when restarting a VM", func() {

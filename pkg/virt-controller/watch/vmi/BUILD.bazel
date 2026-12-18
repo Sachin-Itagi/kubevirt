@@ -3,6 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "go_default_library",
     srcs = [
+        "config.go",
         "datavolumes.go",
         "lifecycle.go",
         "storage.go",
@@ -14,6 +15,7 @@ go_library(
     deps = [
         "//pkg/apimachinery/patch:go_default_library",
         "//pkg/controller:go_default_library",
+        "//pkg/dra:go_default_library",
         "//pkg/monitoring/metrics/common/vmisync:go_default_library",
         "//pkg/storage/backend-storage:go_default_library",
         "//pkg/storage/types:go_default_library",
@@ -52,6 +54,7 @@ go_library(
 go_test(
     name = "go_default_test",
     srcs = [
+        "config_test.go",
         "vmi_suite_test.go",
         "vmi_test.go",
     ],
@@ -60,8 +63,8 @@ go_test(
     deps = [
         "//pkg/controller:go_default_library",
         "//pkg/controller/testing:go_default_library",
+        "//pkg/dra:go_default_library",
         "//pkg/libvmi:go_default_library",
-        "//pkg/pointer:go_default_library",
         "//pkg/storage/backend-storage:go_default_library",
         "//pkg/storage/cbt:go_default_library",
         "//pkg/storage/pod/annotations:go_default_library",
@@ -69,6 +72,7 @@ go_test(
         "//pkg/storage/velero:go_default_library",
         "//pkg/testutils:go_default_library",
         "//pkg/virt-config:go_default_library",
+        "//pkg/virt-config/featuregate:go_default_library",
         "//pkg/virt-controller/services:go_default_library",
         "//pkg/virt-controller/watch/common:go_default_library",
         "//pkg/virt-controller/watch/descheduler:go_default_library",

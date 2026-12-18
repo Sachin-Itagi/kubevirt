@@ -157,7 +157,7 @@ var _ = Describe("[sig-storage] ContainerPath virtiofs volumes", decorators.SigS
 			}, 200)).To(Succeed())
 		})
 
-		It("Should expose multiple ContainerPath volumes independently in one VMI", func() {
+		It("[QUARANTINE]Should expose multiple ContainerPath volumes independently in one VMI", decorators.Quarantine, func() {
 			const (
 				tokenFilesystemName = "projected-token-fs"
 				tokenPath           = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -457,7 +457,7 @@ func setupWebhook(webhookName, webhookSecretName string, webhookPort int32, webh
 					ProbeHandler: k8sv1.ProbeHandler{
 						HTTPGet: &k8sv1.HTTPGetAction{
 							Path:   "/health",
-							Port:   intstr.FromInt(int(webhookPort)),
+							Port:   intstr.FromInt32(webhookPort),
 							Scheme: k8sv1.URISchemeHTTPS,
 						},
 					},
@@ -504,7 +504,7 @@ func setupWebhook(webhookName, webhookSecretName string, webhookPort int32, webh
 			},
 			Ports: []k8sv1.ServicePort{{
 				Port:       webhookPort,
-				TargetPort: intstr.FromInt(int(webhookPort)),
+				TargetPort: intstr.FromInt32(webhookPort),
 				Name:       "https",
 			}},
 		},

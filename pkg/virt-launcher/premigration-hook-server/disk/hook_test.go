@@ -45,13 +45,14 @@ var _ = Describe("Hook", func() {
 		sourceNs, targetNs := sourceNamespace, targetNamespace
 		vmi := libvmi.New(
 			libvmi.WithNamespace(sourceNamespace),
+			libvmi.WithPersistentVolumeClaim("disk0", "dst"),
 			libvmistatus.WithStatus(libvmistatus.New(
 				libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{
 					SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-						VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{DomainNamespace: &sourceNs},
+						DomainNamespace: &sourceNs,
 					},
 					TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-						VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{DomainNamespace: &targetNs},
+						DomainNamespace: &targetNs,
 					},
 				}),
 			)),

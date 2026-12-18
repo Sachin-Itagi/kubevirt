@@ -32,7 +32,6 @@ import (
 	"kubevirt.io/kubevirt/pkg/libvmi"
 	libvmistatus "kubevirt.io/kubevirt/pkg/libvmi/status"
 	metrics "kubevirt.io/kubevirt/pkg/monitoring/metrics/virt-controller"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
 )
@@ -86,7 +85,7 @@ var _ = Describe("Workload Updater", func() {
 
 		vmiInformer, _ := testutils.NewFakeInformerWithIndexersFor(&v1.VirtualMachineInstance{}, cache.Indexers{
 			cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
-			"node": func(obj interface{}) (strings []string, e error) {
+			"node": func(obj any) (strings []string, e error) {
 				return []string{obj.(*v1.VirtualMachineInstance).Status.NodeName}, nil
 			},
 		})
@@ -163,14 +162,14 @@ var _ = Describe("Workload Updater", func() {
 
 			totalVMs := 0
 			var reasons []string
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-migratable-%d", i), true, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
 				controller.podIndexer.Add(pod)
 				totalVMs++
 			}
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-non-migratable-%d", i), false, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
@@ -178,17 +177,17 @@ var _ = Describe("Workload Updater", func() {
 				totalVMs++
 			}
 			// add vmis that are not outdated to ensure they are not counted as outdated in count
-			for i := 0; i < 100; i++ {
+			for i := range 100 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-up-to-date-%d", i), false, expectedImage)
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
 				controller.podIndexer.Add(pod)
 				totalVMs++
 			}
-			for i := 0; i < int(virtconfig.ParallelMigrationsPerClusterDefault); i++ {
+			for range int(virtconfig.ParallelMigrationsPerClusterDefault) {
 				reasons = append(reasons, SuccessfulCreateVirtualMachineInstanceMigrationReason)
 			}
-			for i := 0; i < defaultBatchDeletionCount; i++ {
+			for range defaultBatchDeletionCount {
 				reasons = append(reasons, SuccessfulEvictVirtualMachineInstanceReason)
 			}
 
@@ -214,7 +213,7 @@ var _ = Describe("Workload Updater", func() {
 
 			updatedKV, err := fakeVirtClient.KubevirtV1().KubeVirts(k8sv1.NamespaceDefault).Get(context.Background(), kv.Name, metav1.GetOptions{})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(updatedKV.Status.OutdatedVirtualMachineInstanceWorkloads).To(Equal(pointer.P(100)))
+			Expect(updatedKV.Status.OutdatedVirtualMachineInstanceWorkloads).To(Equal(new(100)))
 
 			migrations, err := fakeVirtClient.KubevirtV1().VirtualMachineInstanceMigrations(k8sv1.NamespaceDefault).List(context.Background(), metav1.ListOptions{})
 			Expect(err).ToNot(HaveOccurred())
@@ -224,24 +223,24 @@ var _ = Describe("Workload Updater", func() {
 		It("should migrate VMIs up to the global max migration count and delete up to delete batch count", func() {
 			totalVMs := 0
 			var reasons []string
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-migratable-%d", i), true, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
 				controller.podIndexer.Add(pod)
 				totalVMs++
 			}
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-%d", i), false, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
 				controller.podIndexer.Add(pod)
 				totalVMs++
 			}
-			for i := 0; i < int(virtconfig.ParallelMigrationsPerClusterDefault); i++ {
+			for range int(virtconfig.ParallelMigrationsPerClusterDefault) {
 				reasons = append(reasons, SuccessfulCreateVirtualMachineInstanceMigrationReason)
 			}
-			for i := 0; i < defaultBatchDeletionCount; i++ {
+			for range defaultBatchDeletionCount {
 				reasons = append(reasons, SuccessfulEvictVirtualMachineInstanceReason)
 			}
 
@@ -270,12 +269,12 @@ var _ = Describe("Workload Updater", func() {
 			addKubeVirt(kv)
 
 			By("populating with pending migrations that should be ignored while counting the threshold")
-			for i := 0; i < vmsPendingMigration; i++ {
+			for i := range vmsPendingMigration {
 				controller.migrationIndexer.Add(newMigration(fmt.Sprintf("vmim-pending-%d", i), fmt.Sprintf("testvm-migratable-pending-%d", i), v1.MigrationPending))
 			}
 
 			var reasons []string
-			for i := 0; i < desiredNumberOfVMs; i++ {
+			for i := range desiredNumberOfVMs {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-migratable-%d", i), true, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
@@ -317,7 +316,7 @@ var _ = Describe("Workload Updater", func() {
 			reasons = append(reasons, SuccessfulEvictVirtualMachineInstanceReason)
 
 			totalVMs := 2
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-up-to-date-migratable-%d", i), true, expectedImage)
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
@@ -348,14 +347,14 @@ var _ = Describe("Workload Updater", func() {
 
 		It("should do nothing if no method is set", func() {
 			totalVMs := 0
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-migratable-%d", i), true, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
 				controller.podIndexer.Add(pod)
 				totalVMs++
 			}
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-%d", i), false, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
@@ -373,13 +372,13 @@ var _ = Describe("Workload Updater", func() {
 		It("should shutdown VMIs and not migrate when only shutdown method is set", func() {
 			const desiredNumberOfVMs = 50
 			var reasons []string
-			for i := 0; i < desiredNumberOfVMs; i++ {
+			for i := range desiredNumberOfVMs {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-migratable-%d", i), true, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
 				controller.podIndexer.Add(pod)
 			}
-			for i := 0; i < defaultBatchDeletionCount; i++ {
+			for range defaultBatchDeletionCount {
 				reasons = append(reasons, SuccessfulEvictVirtualMachineInstanceReason)
 			}
 
@@ -427,7 +426,7 @@ var _ = Describe("Workload Updater", func() {
 			const desiredNumberOfVMs = 50
 			batchDeletions := 30
 			var reasons []string
-			for i := 0; i < desiredNumberOfVMs; i++ {
+			for i := range desiredNumberOfVMs {
 				vmi := newVirtualMachineInstance(fmt.Sprintf("testvm-migratable-%d", i), true, "madeup")
 				pod := newLauncherPodForVMI(vmi)
 				controller.vmiStore.Add(vmi)
@@ -643,10 +642,10 @@ var _ = Describe("Workload Updater", func() {
 						libvmistatus.WithCondition(v1.VirtualMachineInstanceCondition{
 							Type: v1.VirtualMachineInstanceIsMigratable, Status: k8sv1.ConditionTrue}),
 						libvmistatus.WithMigrationState(v1.VirtualMachineInstanceMigrationState{
-							StartTimestamp:                 pointer.P(metav1.Now()),
+							StartTimestamp:                 new(metav1.Now()),
 							Completed:                      false,
 							Failed:                         false,
-							TargetNodeDomainReadyTimestamp: pointer.P(metav1.Now()),
+							TargetNodeDomainReadyTimestamp: new(metav1.Now()),
 						}),
 					),
 				),
@@ -662,6 +661,38 @@ var _ = Describe("Workload Updater", func() {
 	})
 
 	Context("workload volumes update", func() {
+		It("should enqueue an in-flight volume migration when cancellation is first observed", func() {
+			Expect(controller.kubeVirtStore.Add(newKubeVirt(0))).To(Succeed())
+			queue := testutils.NewMockWorkQueue(controller.queue)
+			controller.queue = queue
+
+			manager := virtcontroller.NewVirtualMachineInstanceConditionManager()
+			withVolumesChangeCondition := func(base *v1.VirtualMachineInstance, status k8sv1.ConditionStatus, reason string) *v1.VirtualMachineInstance {
+				vmi := base.DeepCopy()
+				manager.UpdateCondition(vmi, &v1.VirtualMachineInstanceCondition{
+					Type:   v1.VirtualMachineInstanceVolumesChange,
+					Status: status,
+					Reason: reason,
+				})
+				return vmi
+			}
+
+			baseVMI := newVirtualMachineInstance("testvm", true, expectedImage)
+			baseVMI.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{StartTimestamp: new(metav1.Now())}
+			vmi := withVolumesChangeCondition(baseVMI, k8sv1.ConditionTrue, "")
+			invalid := withVolumesChangeCondition(baseVMI, k8sv1.ConditionFalse, "DestinationPVCNotFound")
+			cancelled := withVolumesChangeCondition(baseVMI, k8sv1.ConditionFalse, v1.VirtualMachineInstanceReasonVolumesChangeCancellation)
+
+			controller.updateVmi(vmi, vmi.DeepCopy())
+			Expect(queue.GetAddAfterEnqueueCount()).To(BeZero())
+			controller.updateVmi(vmi, invalid)
+			Expect(queue.GetAddAfterEnqueueCount()).To(BeZero())
+			controller.updateVmi(vmi, cancelled)
+			Expect(queue.GetAddAfterEnqueueCount()).To(Equal(1))
+			controller.updateVmi(cancelled, cancelled.DeepCopy())
+			Expect(queue.GetAddAfterEnqueueCount()).To(Equal(1))
+		})
+
 		DescribeTable("should use correct label value for filtering", func(vmName, expectedLabelValue string) {
 			vmi := newVirtualMachineInstance(vmName, true, "madeup")
 			condition := v1.VirtualMachineInstanceCondition{
@@ -728,18 +759,16 @@ var _ = Describe("Workload Updater", func() {
 })
 
 func waitForNumberOfInstancesOnVMIInformerCache(wu *WorkloadUpdateController, vmisNo int) {
-	EventuallyWithOffset(1, func() []interface{} {
+	EventuallyWithOffset(1, func() []any {
 		return wu.vmiStore.List()
 	}, 3*time.Second, 200*time.Millisecond).Should(HaveLen(vmisNo))
 }
 
 func newKubeVirt(expectedNumOutdated int) *v1.KubeVirt {
 	return &v1.KubeVirt{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "default",
-		},
-		Spec: v1.KubeVirtSpec{},
+		Name:      "test",
+		Namespace: "default",
+		Spec:      v1.KubeVirtSpec{},
 		Status: v1.KubeVirtStatus{
 			Phase:                                   v1.KubeVirtPhaseDeployed,
 			OutdatedVirtualMachineInstanceWorkloads: &expectedNumOutdated,
@@ -768,19 +797,17 @@ func newVirtualMachineInstance(name string, isMigratable bool, image string) *v1
 
 func newLauncherPodForVMI(vmi *v1.VirtualMachineInstance) *k8sv1.Pod {
 	pod := &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      vmi.Name,
-			Namespace: vmi.Namespace,
-			UID:       types.UID(vmi.Name),
-			Labels: map[string]string{
-				v1.AppLabel:       "virt-launcher",
-				v1.CreatedByLabel: string(vmi.UID),
-			},
-			Annotations: map[string]string{
-				v1.DomainAnnotation: vmi.Name,
-			},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind)},
+		Name:      vmi.Name,
+		Namespace: vmi.Namespace,
+		UID:       types.UID(vmi.Name),
+		Labels: map[string]string{
+			v1.AppLabel:       "virt-launcher",
+			v1.CreatedByLabel: string(vmi.UID),
 		},
+		Annotations: map[string]string{
+			v1.DomainAnnotation: vmi.Name,
+		},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind)},
 		Status: k8sv1.PodStatus{
 			Phase: k8sv1.PodRunning,
 			ContainerStatuses: []k8sv1.ContainerStatus{

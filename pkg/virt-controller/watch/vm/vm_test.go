@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	v1 "kubevirt.io/api/core/v1"
 	instancetypeapi "kubevirt.io/api/instancetype"
 	instancetypev1beta1 "kubevirt.io/api/instancetype/v1beta1"
+	snapshotv1 "kubevirt.io/api/snapshot/v1beta1"
 	"kubevirt.io/client-go/api"
 	cdifake "kubevirt.io/client-go/containerizeddataimporter/fake"
 	"kubevirt.io/client-go/kubecli"
@@ -45,8 +47,9 @@ import (
 	instancetypecontroller "kubevirt.io/kubevirt/pkg/instancetype/controller/vm"
 	"kubevirt.io/kubevirt/pkg/instancetype/revision"
 	"kubevirt.io/kubevirt/pkg/libdv"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/storage/cbt"
+	"kubevirt.io/kubevirt/pkg/storage/snapshotoverlay"
+	storagetypes "kubevirt.io/kubevirt/pkg/storage/types"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
 	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
@@ -109,20 +112,16 @@ var _ = Describe("VirtualMachine", func() {
 			namespaceInformer, _ := testutils.NewFakeInformerFor(&k8sv1.Namespace{})
 
 			ns1 := &k8sv1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "ns1",
-				},
+				Name: "ns1",
 			}
 			ns2 := &k8sv1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "default",
-				},
+				Name: "default",
 			}
 			Expect(namespaceInformer.GetStore().Add(ns1)).To(Succeed())
 			Expect(namespaceInformer.GetStore().Add(ns2)).To(Succeed())
 
 			crInformer, _ := testutils.NewFakeInformerWithIndexersFor(&appsv1.ControllerRevision{}, cache.Indexers{
-				"vm": func(obj interface{}) ([]string, error) {
+				"vm": func(obj any) ([]string, error) {
 					cr := obj.(*appsv1.ControllerRevision)
 					for _, ref := range cr.OwnerReferences {
 						if ref.Kind == "VirtualMachine" {
@@ -205,9 +204,7 @@ var _ = Describe("VirtualMachine", func() {
 			allAnnotations := map[string]string{
 				"cdi.kubevirt.io/allowClaimAdoption": "true",
 			}
-			for k, v := range annotations {
-				allAnnotations[k] = v
-			}
+			maps.Copy(allAnnotations, annotations)
 			cdiClient.Fake.PrependReactor("create", "datavolumes", func(action testing.Action) (handled bool, obj runtime.Object, err error) {
 				update, ok := action.(testing.CreateAction)
 				Expect(ok).To(BeTrue())
@@ -282,12 +279,12 @@ var _ = Describe("VirtualMachine", func() {
 			vmBytes, err := json.Marshal(vm)
 			Expect(err).ToNot(HaveOccurred())
 
-			var raw map[string]interface{}
+			var raw map[string]any
 			err = json.Unmarshal(vmBytes, &raw)
 			Expect(err).ToNot(HaveOccurred())
 
-			objCopy := make(map[string]interface{})
-			spec := raw["spec"].(map[string]interface{})
+			objCopy := make(map[string]any)
+			spec := raw["spec"].(map[string]any)
 			objCopy["spec"] = spec
 			patch, err := json.Marshal(objCopy)
 			Expect(err).ToNot(HaveOccurred())
@@ -296,18 +293,16 @@ var _ = Describe("VirtualMachine", func() {
 
 		createVMRevision := func(vm *v1.VirtualMachine) *appsv1.ControllerRevision {
 			return &appsv1.ControllerRevision{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      getVMRevisionName(vm.UID, vm.Generation),
-					Namespace: vm.Namespace,
-					OwnerReferences: []metav1.OwnerReference{{
-						APIVersion:         v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
-						Kind:               v1.VirtualMachineGroupVersionKind.Kind,
-						Name:               vm.ObjectMeta.Name,
-						UID:                vm.ObjectMeta.UID,
-						Controller:         &t,
-						BlockOwnerDeletion: &t,
-					}},
-				},
+				Name:      getVMRevisionName(vm.UID, vm.Generation),
+				Namespace: vm.Namespace,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion:         v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
+					Kind:               v1.VirtualMachineGroupVersionKind.Kind,
+					Name:               vm.ObjectMeta.Name,
+					UID:                vm.ObjectMeta.UID,
+					Controller:         &t,
+					BlockOwnerDeletion: &t,
+				}},
 				Data:     patchVMRevision(vm),
 				Revision: vm.Generation,
 			}
@@ -331,16 +326,12 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
@@ -369,32 +360,24 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv2",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv2",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels:      map[string]string{"my": "label"},
-					Annotations: map[string]string{"my": "annotation"},
-					Name:        "dv1",
-				},
+				Labels:      map[string]string{"my": "label"},
+				Annotations: map[string]string{"my": "annotation"},
+				Name:        "dv1",
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv2",
-				},
+				Name: "dv2",
 			})
 
 			vm.Status.PrintableStatus = v1.VirtualMachineStatusStopped
@@ -418,6 +401,34 @@ var _ = Describe("VirtualMachine", func() {
 			Expect(vm.Status.PrintableStatus).To(Equal(v1.VirtualMachineStatusProvisioning))
 
 		})
+		It("should keep the mirrored VirtualMachineStateVolume when the VMI status hasn't populated it yet", func() {
+			vm, vmi := watchtesting.DefaultVirtualMachine(true)
+			vm.Status.Created = true
+			vm.Status.Ready = true
+			// A previous reconcile already mirrored the state volume onto the VM status.
+			vm.Status.VirtualMachineStateVolume = &v1.VolumeStatus{
+				Name:                      "persistent-state-for-this-vm",
+				PersistentVolumeClaimInfo: &v1.PersistentVolumeClaimInfo{ClaimName: "state-pvc"},
+			}
+			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
+			Expect(err).To(Succeed())
+			addVirtualMachine(vm)
+
+			// The VMI is running but hasn't mirrored the state volume onto its status yet.
+			watchtesting.MarkAsReady(vmi)
+			vmi.Status.VirtualMachineStateVolume = nil
+			vmi, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(vm.Namespace).Create(context.Background(), vmi, metav1.CreateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			controller.vmiIndexer.Add(vmi)
+
+			sanityExecute(vm)
+
+			vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Get(context.TODO(), vm.Name, metav1.GetOptions{})
+			Expect(err).To(Succeed())
+			Expect(vm.Status.VirtualMachineStateVolume).NotTo(BeNil())
+			Expect(vm.Status.VirtualMachineStateVolume.PersistentVolumeClaimInfo.ClaimName).To(Equal("state-pvc"))
+		})
+
 		Context("Disk un/hotplug", func() {
 			addVolumeReactor := func(virtFakeClient *fake.Clientset) {
 				virtFakeClient.PrependReactor("put", "virtualmachineinstances/addvolume", func(action testing.Action) (handled bool, ret runtime.Object, err error) {
@@ -688,10 +699,8 @@ var _ = Describe("VirtualMachine", func() {
 					vm.Status.Ready = true
 					volume := v1.Volume{
 						Name: "vol1",
-						VolumeSource: v1.VolumeSource{
-							ContainerDisk: &v1.ContainerDiskSource{
-								Image: "random",
-							},
+						ContainerDisk: &v1.ContainerDiskSource{
+							Image: "random",
 						},
 					}
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, volume)
@@ -699,9 +708,7 @@ var _ = Describe("VirtualMachine", func() {
 
 					disk := v1.Disk{
 						Name: "vol1",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{},
-						},
+						Disk: &v1.DiskTarget{},
 					}
 					vm.Spec.Template.Spec.Domain.Devices.Disks = append(vm.Spec.Template.Spec.Domain.Devices.Disks, disk)
 					vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, disk)
@@ -745,19 +752,15 @@ var _ = Describe("VirtualMachine", func() {
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes,
 						v1.Volume{
 							Name: "vol1",
-							VolumeSource: v1.VolumeSource{
-								ContainerDisk: &v1.ContainerDiskSource{
-									Image: "random",
-								},
+							ContainerDisk: &v1.ContainerDiskSource{
+								Image: "random",
 							},
 						},
 					)
 					vm.Spec.Template.Spec.Domain.Devices.Disks = append(vm.Spec.Template.Spec.Domain.Devices.Disks,
 						v1.Disk{
 							Name: "vol1",
-							DiskDevice: v1.DiskDevice{
-								Disk: &v1.DiskTarget{},
-							},
+							Disk: &v1.DiskTarget{},
 						},
 					)
 					vm.Status.VolumeRequests = []v1.VirtualMachineVolumeRequest{
@@ -790,19 +793,15 @@ var _ = Describe("VirtualMachine", func() {
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes,
 						v1.Volume{
 							Name: "vol1",
-							VolumeSource: v1.VolumeSource{
-								ContainerDisk: &v1.ContainerDiskSource{
-									Image: "random",
-								},
+							ContainerDisk: &v1.ContainerDiskSource{
+								Image: "random",
 							},
 						},
 					)
 					vm.Spec.Template.Spec.Domain.Devices.Disks = append(vm.Spec.Template.Spec.Domain.Devices.Disks,
 						v1.Disk{
 							Name: "vol1",
-							DiskDevice: v1.DiskDevice{
-								Disk: &v1.DiskTarget{},
-							},
+							Disk: &v1.DiskTarget{},
 						},
 					)
 					vm.Status.VolumeRequests = []v1.VirtualMachineVolumeRequest{
@@ -847,11 +846,8 @@ var _ = Describe("VirtualMachine", func() {
 				})
 				vm.Spec.Template.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 					Name: "vol1",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testpvcdiskclaim"},
 				})
 
 				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -899,11 +895,8 @@ var _ = Describe("VirtualMachine", func() {
 				})
 				vm.Spec.Template.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 					Name: "vol1",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testpvcdiskclaim"},
 				})
 
 				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -979,30 +972,22 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv2",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv2",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv2",
-				},
+				Name: "dv2",
 			})
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
@@ -1033,30 +1018,22 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv2",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv2",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv2",
-				},
+				Name: "dv2",
 			})
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
@@ -1082,30 +1059,22 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv2",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv2",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv2",
-				},
+				Name: "dv2",
 			})
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
@@ -1134,16 +1103,12 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 			vm.Spec.Running = nil
 			vm.Spec.RunStrategy = &runStrategy
@@ -1151,7 +1116,7 @@ var _ = Describe("VirtualMachine", func() {
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
 
-			shouldExpectDataVolumeCreation(vm.UID, map[string]string{"kubevirt.io/created-by": string(vm.UID)}, nil, pointer.P(0))
+			shouldExpectDataVolumeCreation(vm.UID, map[string]string{"kubevirt.io/created-by": string(vm.UID)}, nil, new(0))
 
 			addVirtualMachine(vm)
 			sanityExecute(vm)
@@ -1201,16 +1166,12 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			dvt := v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			}
 
 			existingDataVolume, _ := watchutil.CreateDataVolumeManifest(virtClient, dvt, vm)
@@ -1243,16 +1204,12 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 
 			existingDataVolume, _ := watchutil.CreateDataVolumeManifest(virtClient, vm.Spec.DataVolumeTemplates[0], vm)
@@ -1283,16 +1240,12 @@ var _ = Describe("VirtualMachine", func() {
 			vm, vmi := watchtesting.DefaultVirtualMachine(false)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 
 			existingDataVolume, _ := watchutil.CreateDataVolumeManifest(virtClient, vm.Spec.DataVolumeTemplates[0], vm)
@@ -1328,30 +1281,22 @@ var _ = Describe("VirtualMachine", func() {
 			}
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv2",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv2",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv2",
-				},
+				Name: "dv2",
 			})
 
 			vm.Status.PrintableStatus = v1.VirtualMachineStatusStopped
@@ -1382,17 +1327,13 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 			})
 
 			vm.Status.PrintableStatus = v1.VirtualMachineStatusStopped
@@ -1401,11 +1342,9 @@ var _ = Describe("VirtualMachine", func() {
 			addVirtualMachine(vm)
 
 			pvc := k8sv1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "dv1",
-					Namespace:   vm.Namespace,
-					Annotations: annotations,
-				},
+				Name:        "dv1",
+				Namespace:   vm.Namespace,
+				Annotations: annotations,
 				Status: k8sv1.PersistentVolumeClaimStatus{
 					Phase: k8sv1.ClaimBound,
 				},
@@ -1435,17 +1374,13 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 				Spec: cdiv1.DataVolumeSpec{
 					PriorityClassName: dvPriorityClass,
 				},
@@ -1631,7 +1566,7 @@ var _ = Describe("VirtualMachine", func() {
 
 			DescribeTable("should calculated expected backoff delay", func(failCount, minExpectedDelay int, maxExpectedDelay int) {
 
-				for i := 0; i < 1000; i++ {
+				for range 1000 {
 					delay := calculateStartBackoffTime(failCount, defaultMaxCrashLoopBackoffDelaySeconds)
 
 					// check that minExpectedDelay <= delay <= maxExpectedDelay
@@ -1697,9 +1632,7 @@ var _ = Describe("VirtualMachine", func() {
 
 		Context("clone authorization tests", func() {
 			dv1 := &v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv1",
-				},
+				Name: "dv1",
 				Spec: cdiv1.DataVolumeSpec{
 					Source: &cdiv1.DataVolumeSource{
 						PVC: &cdiv1.DataVolumeSourcePVC{
@@ -1711,9 +1644,7 @@ var _ = Describe("VirtualMachine", func() {
 			}
 
 			dv2 := &v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv2",
-				},
+				Name: "dv2",
 				Spec: cdiv1.DataVolumeSpec{
 					Source: &cdiv1.DataVolumeSource{
 						PVC: &cdiv1.DataVolumeSourcePVC{
@@ -1724,10 +1655,8 @@ var _ = Describe("VirtualMachine", func() {
 			}
 
 			ds := &cdiv1.DataSource{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "ns2",
-					Name:      "source-ref",
-				},
+				Namespace: "ns2",
+				Name:      "source-ref",
 				Spec: cdiv1.DataSourceSpec{
 					Source: cdiv1.DataSourceSource{
 						PVC: &cdiv1.DataVolumeSourcePVC{
@@ -1739,9 +1668,7 @@ var _ = Describe("VirtualMachine", func() {
 			}
 
 			dv3 := &v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "dv3",
-				},
+				Name: "dv3",
 				Spec: cdiv1.DataVolumeSpec{
 					SourceRef: &cdiv1.DataVolumeSourceRef{
 						Kind:      "DataSource",
@@ -1753,10 +1680,8 @@ var _ = Describe("VirtualMachine", func() {
 
 			serviceAccountVol := &v1.Volume{
 				Name: "sa",
-				VolumeSource: v1.VolumeSource{
-					ServiceAccount: &v1.ServiceAccountVolumeSource{
-						ServiceAccountName: "sa",
-					},
+				ServiceAccount: &v1.ServiceAccountVolumeSource{
+					ServiceAccountName: "sa",
 				},
 			}
 
@@ -1765,10 +1690,8 @@ var _ = Describe("VirtualMachine", func() {
 				vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes,
 					v1.Volume{
 						Name: "test1",
-						VolumeSource: v1.VolumeSource{
-							DataVolume: &v1.DataVolumeSource{
-								Name: dv.Name,
-							},
+						DataVolume: &v1.DataVolumeSource{
+							Name: dv.Name,
 						},
 					},
 				)
@@ -2024,8 +1947,8 @@ var _ = Describe("VirtualMachine", func() {
 					Expect(err).To(Equal(desiredErr))
 				}
 			},
-				Entry("with only one entry in the annotations", map[string]string{v1.VirtualMachineGenerationAnnotation: "6"}, pointer.P("6"), nil),
-				Entry("with multiple entries in the annotations", map[string]string{"test": "test", v1.VirtualMachineGenerationAnnotation: "5"}, pointer.P("5"), nil),
+				Entry("with only one entry in the annotations", map[string]string{v1.VirtualMachineGenerationAnnotation: "6"}, new("6"), nil),
+				Entry("with multiple entries in the annotations", map[string]string{"test": "test", v1.VirtualMachineGenerationAnnotation: "5"}, new("5"), nil),
 				Entry("with no generation annotation existing", map[string]string{"test": "testing"}, nil, nil),
 				Entry("with empty annotations map", map[string]string{}, nil, nil),
 			)
@@ -2039,8 +1962,8 @@ var _ = Describe("VirtualMachine", func() {
 					Expect(gen).To(Equal(desiredGeneration))
 				}
 			},
-				Entry("with standard name", getVMRevisionName("9160e5de-2540-476a-86d9-af0081aee68a", 3), pointer.P(int64(3))),
-				Entry("with one dash in name", getVMRevisionName("abcdef", 5), pointer.P(int64(5))),
+				Entry("with standard name", getVMRevisionName("9160e5de-2540-476a-86d9-af0081aee68a", 3), new(int64(3))),
+				Entry("with one dash in name", getVMRevisionName("abcdef", 5), new(int64(5))),
 				Entry("with no dash in name", "12345", nil),
 				Entry("with ill formatted generation", "123-456-2b3b", nil),
 			)
@@ -2453,7 +2376,7 @@ var _ = Describe("VirtualMachine", func() {
 							initialAnnotations: map[string]string{v1.VirtualMachineGenerationAnnotation: "2"},
 							desiredAnnotations: map[string]string{v1.VirtualMachineGenerationAnnotation: "3"},
 							revisionVmSpec: v1.VirtualMachineSpec{
-								Running: pointer.P(true),
+								Running: new(true),
 								Template: &v1.VirtualMachineInstanceTemplateSpec{
 									ObjectMeta: metav1.ObjectMeta{
 										Name:   vmi.ObjectMeta.Name,
@@ -2469,7 +2392,7 @@ var _ = Describe("VirtualMachine", func() {
 								},
 							},
 							newVMSpec: v1.VirtualMachineSpec{
-								Running: pointer.P(true),
+								Running: new(true),
 								Template: &v1.VirtualMachineInstanceTemplateSpec{
 									ObjectMeta: metav1.ObjectMeta{
 										Name:   vmi.ObjectMeta.Name,
@@ -2650,7 +2573,7 @@ var _ = Describe("VirtualMachine", func() {
 
 		It("should delete VirtualMachineInstance when VirtualMachine marked for deletion", func() {
 			vm, vmi := watchtesting.DefaultVirtualMachine(true)
-			vm.DeletionTimestamp = pointer.P(metav1.Now())
+			vm.DeletionTimestamp = new(metav1.Now())
 
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
@@ -2671,7 +2594,7 @@ var _ = Describe("VirtualMachine", func() {
 		It("should remove controller finalizer once VirtualMachineInstance is gone", func() {
 			//watchtesting.DefaultVirtualMachine already set finalizer
 			vm, _ := watchtesting.DefaultVirtualMachine(true)
-			vm.DeletionTimestamp = pointer.P(metav1.Now())
+			vm.DeletionTimestamp = new(metav1.Now())
 
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
@@ -2709,7 +2632,7 @@ var _ = Describe("VirtualMachine", func() {
 
 		It("should not delete the VirtualMachineInstance again if it is already marked for deletion", func() {
 			vm, vmi := watchtesting.DefaultVirtualMachine(false)
-			vmi.DeletionTimestamp = pointer.P(metav1.Now())
+			vmi.DeletionTimestamp = new(metav1.Now())
 
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 			Expect(err).To(Succeed())
@@ -2765,18 +2688,14 @@ var _ = Describe("VirtualMachine", func() {
 			vm, _ := watchtesting.DefaultVirtualMachine(false)
 			vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 				Name: "test1",
-				VolumeSource: v1.VolumeSource{
-					DataVolume: &v1.DataVolumeSource{
-						Name: "dv1",
-					},
+				DataVolume: &v1.DataVolumeSource{
+					Name: "dv1",
 				},
 			})
 
 			vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "dv1",
-					Namespace: vm.Namespace,
-				},
+				Name:      "dv1",
+				Namespace: vm.Namespace,
 			})
 
 			vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -3434,6 +3353,22 @@ var _ = Describe("VirtualMachine", func() {
 
 		})
 
+		Context("Backup in progress", func() {
+			It("should not start a VM while a backup holds it", func() {
+				vm, _ := watchtesting.DefaultVirtualMachine(true)
+				vm.Status.BackupInProgress = new("backup")
+				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				addVirtualMachine(vm)
+
+				sanityExecute(vm)
+
+				_, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(vm.Namespace).Get(context.TODO(), vm.Name, metav1.GetOptions{})
+				Expect(err).To(MatchError(k8serrors.IsNotFound, "IsNotFound"))
+				testutils.ExpectEvent(recorder, startHeldReason)
+			})
+		})
+
 		Context("Changed Block Tracking", func() {
 			createKubeVirtConfigWithCBT := func(enableFeatureGate bool) *v1.KubeVirt {
 				labelSelector := &metav1.LabelSelector{
@@ -3450,9 +3385,9 @@ var _ = Describe("VirtualMachine", func() {
 					},
 				}
 
-				if enableFeatureGate {
+				if !enableFeatureGate {
 					kv.Spec.Configuration.DeveloperConfiguration = &v1.DeveloperConfiguration{
-						FeatureGates: []string{featuregate.IncrementalBackupGate},
+						DisabledFeatureGates: []string{featuregate.IncrementalBackupGate},
 					}
 				}
 
@@ -3534,7 +3469,7 @@ var _ = Describe("VirtualMachine", func() {
 
 						// Create old and new KubeVrt objects with different CBT selectors
 						oldKV := &v1.KubeVirt{
-							ObjectMeta: metav1.ObjectMeta{Name: "kubevirt", Namespace: "kubevirt"},
+							Name: "kubevirt", Namespace: "kubevirt",
 							Spec: v1.KubeVirtSpec{
 								Configuration: v1.KubeVirtConfiguration{
 									ChangedBlockTrackingLabelSelectors: &v1.ChangedBlockTrackingSelectors{
@@ -3547,7 +3482,7 @@ var _ = Describe("VirtualMachine", func() {
 						}
 
 						newKV := &v1.KubeVirt{
-							ObjectMeta: metav1.ObjectMeta{Name: "kubevirt", Namespace: "kubevirt"},
+							Name: "kubevirt", Namespace: "kubevirt",
 							Spec: v1.KubeVirtSpec{
 								Configuration: v1.KubeVirtConfiguration{
 									ChangedBlockTrackingLabelSelectors: &v1.ChangedBlockTrackingSelectors{
@@ -3592,7 +3527,7 @@ var _ = Describe("VirtualMachine", func() {
 						}
 
 						oldKV := &v1.KubeVirt{
-							ObjectMeta: metav1.ObjectMeta{Name: "kubevirt", Namespace: "kubevirt"},
+							Name: "kubevirt", Namespace: "kubevirt",
 							Spec: v1.KubeVirtSpec{
 								Configuration: v1.KubeVirtConfiguration{
 									ChangedBlockTrackingLabelSelectors: cbtSelectors,
@@ -3601,7 +3536,7 @@ var _ = Describe("VirtualMachine", func() {
 						}
 
 						newKV := &v1.KubeVirt{
-							ObjectMeta: metav1.ObjectMeta{Name: "kubevirt", Namespace: "kubevirt"},
+							Name: "kubevirt", Namespace: "kubevirt",
 							Spec: v1.KubeVirtSpec{
 								Configuration: v1.KubeVirtConfiguration{
 									ChangedBlockTrackingLabelSelectors: cbtSelectors,
@@ -3638,11 +3573,9 @@ var _ = Describe("VirtualMachine", func() {
 							ChangedBlockTrackingLabelSelectors: cbtConfig,
 						}
 						testutils.UpdateFakeKubeVirtClusterConfig(kvStore, &v1.KubeVirt{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:            "kubevirt",
-								Namespace:       "kubevirt",
-								ResourceVersion: "1",
-							},
+							Name:            "kubevirt",
+							Namespace:       "kubevirt",
+							ResourceVersion: "1",
 							Spec: v1.KubeVirtSpec{
 								Configuration: *kvConfig,
 							},
@@ -3664,20 +3597,16 @@ var _ = Describe("VirtualMachine", func() {
 
 						// Create old namespace without CBT label (doesn't match selector)
 						oldNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "test-ns",
-								Labels: map[string]string{"other-label": "value"},
-							},
+							Name:   "test-ns",
+							Labels: map[string]string{"other-label": "value"},
 						}
 
 						// Create new namespace with CBT label (matches selector)
 						newNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-ns",
-								Labels: map[string]string{
-									"other-label": "value",
-									"cbt-enabled": "true",
-								},
+							Name: "test-ns",
+							Labels: map[string]string{
+								"other-label": "value",
+								"cbt-enabled": "true",
 							},
 						}
 
@@ -3708,22 +3637,18 @@ var _ = Describe("VirtualMachine", func() {
 
 						// Create old and new namespaces that both match the selector
 						oldNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-ns",
-								Labels: map[string]string{
-									"cbt-enabled": "true",
-									"other-label": "old-value",
-								},
+							Name: "test-ns",
+							Labels: map[string]string{
+								"cbt-enabled": "true",
+								"other-label": "old-value",
 							},
 						}
 
 						newNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-ns",
-								Labels: map[string]string{
-									"cbt-enabled": "true",
-									"other-label": "new-value",
-								},
+							Name: "test-ns",
+							Labels: map[string]string{
+								"cbt-enabled": "true",
+								"other-label": "new-value",
 							},
 						}
 
@@ -3747,11 +3672,9 @@ var _ = Describe("VirtualMachine", func() {
 						// Override cluster config to have no CBT selectors
 						kvConfigNoCBT := &v1.KubeVirtConfiguration{}
 						testutils.UpdateFakeKubeVirtClusterConfig(kvStore, &v1.KubeVirt{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:            "kubevirt",
-								Namespace:       "kubevirt",
-								ResourceVersion: "2",
-							},
+							Name:            "kubevirt",
+							Namespace:       "kubevirt",
+							ResourceVersion: "2",
 							Spec: v1.KubeVirtSpec{
 								Configuration: *kvConfigNoCBT,
 							},
@@ -3767,17 +3690,13 @@ var _ = Describe("VirtualMachine", func() {
 
 						// Create namespace update
 						oldNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "test-ns",
-								Labels: map[string]string{"old-label": "old-value"},
-							},
+							Name:   "test-ns",
+							Labels: map[string]string{"old-label": "old-value"},
 						}
 
 						newNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "test-ns",
-								Labels: map[string]string{"new-label": "new-value"},
-							},
+							Name:   "test-ns",
+							Labels: map[string]string{"new-label": "new-value"},
 						}
 
 						// Clear any existing items in the queue
@@ -3808,17 +3727,13 @@ var _ = Describe("VirtualMachine", func() {
 						// Create old and new namespaces with same labels
 						labels := map[string]string{"cbt-enabled": "true"}
 						oldNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "test-ns",
-								Labels: labels,
-							},
+							Name:   "test-ns",
+							Labels: labels,
 						}
 
 						newNS := &k8sv1.Namespace{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "test-ns",
-								Labels: labels,
-							},
+							Name:   "test-ns",
+							Labels: labels,
 						}
 
 						// Clear any existing items in the queue
@@ -3843,7 +3758,7 @@ var _ = Describe("VirtualMachine", func() {
 		Context("VM memory dump", func() {
 			const testPVCName = "testPVC"
 
-			It("should add memory dump volume and update vmi volumes", func() {
+			It("should add memory dump utility volume to vmi", func() {
 				vm, vmi := watchtesting.DefaultVirtualMachine(true)
 				vm.Status.Created = true
 				vm.Status.Ready = true
@@ -3865,36 +3780,62 @@ var _ = Describe("VirtualMachine", func() {
 
 				vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Get(context.TODO(), vm.Name, metav1.GetOptions{})
 				Expect(err).To(Succeed())
-				Expect(vm.Spec.Template.Spec.Volumes[0].Name).To(Equal(testPVCName))
+				Expect(vm.Spec.Template.Spec.Volumes).To(BeEmpty())
 
 				vmi, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(vm.Namespace).Get(context.Background(), vmi.Name, metav1.GetOptions{})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(vmi.Spec.Volumes[0].Name).To(Equal(testPVCName))
+				Expect(vmi.Spec.UtilityVolumes).To(HaveLen(1))
+				Expect(vmi.Spec.UtilityVolumes[0].Name).To(Equal(testPVCName))
 			})
 
-			It("should remove memory dump volume from vm volumes list", func() {
-				// No need to add vmi - can do this action even if vm not running
+			It("should fail a memory dump in progress when the vm restarted", func() {
+				vm, vmi := watchtesting.DefaultVirtualMachine(true)
+				vm.Status.Created = true
+				vm.Status.Ready = true
+				vm.Status.MemoryDumpRequest = &v1.VirtualMachineMemoryDumpRequest{
+					ClaimName: testPVCName,
+					Phase:     v1.MemoryDumpInProgress,
+				}
+
+				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
+				Expect(err).To(Succeed())
+				addVirtualMachine(vm)
+
+				watchtesting.MarkAsReady(vmi)
+				vmi, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(vm.Namespace).Create(context.Background(), vmi, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				controller.vmiIndexer.Add(vmi)
+
+				sanityExecute(vm)
+
+				vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Get(context.TODO(), vm.Name, metav1.GetOptions{})
+				Expect(err).To(Succeed())
+				Expect(vm.Status.MemoryDumpRequest.Phase).To(Equal(v1.MemoryDumpFailed))
+
+				vmi, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(vm.Namespace).Get(context.Background(), vmi.Name, metav1.GetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(vmi.Spec.UtilityVolumes).To(BeEmpty())
+			})
+
+			deprecatedMemoryDumpVolume := v1.Volume{
+				Name: testPVCName,
+				MemoryDump: &v1.MemoryDumpVolumeSource{
+					PersistentVolumeClaimVolumeSource: v1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
+							ClaimName: testPVCName,
+						},
+						Hotpluggable: true,
+					},
+				},
+			}
+
+			It("should strip deprecated memory dump volumes from the vm template", func() {
 				vm, _ := watchtesting.DefaultVirtualMachine(false)
 				vm.Status.MemoryDumpRequest = &v1.VirtualMachineMemoryDumpRequest{
 					ClaimName: testPVCName,
-					Phase:     v1.MemoryDumpDissociating,
+					Phase:     v1.MemoryDumpCompleted,
 				}
-
-				memoryDumpVol := v1.Volume{
-					Name: testPVCName,
-					VolumeSource: v1.VolumeSource{
-						MemoryDump: &v1.MemoryDumpVolumeSource{
-							PersistentVolumeClaimVolumeSource: v1.PersistentVolumeClaimVolumeSource{
-								PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-									ClaimName: testPVCName,
-								},
-								Hotpluggable: true,
-							},
-						},
-					},
-				}
-
-				vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, memoryDumpVol)
+				vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, deprecatedMemoryDumpVolume)
 				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 				Expect(err).To(Succeed())
 				addVirtualMachine(vm)
@@ -3906,21 +3847,13 @@ var _ = Describe("VirtualMachine", func() {
 				Expect(vm.Spec.Template.Spec.Volumes).To(BeEmpty())
 			})
 
-			DescribeTable("should not setup vmi with memory dump if memory dump", func(phase v1.MemoryDumpPhase) {
+			It("should not set up a vmi with deprecated memory dump volumes", func() {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
-				vm.Status.MemoryDumpRequest = &v1.VirtualMachineMemoryDumpRequest{
-					ClaimName: testPVCName,
-					Phase:     phase,
-				}
+				vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, deprecatedMemoryDumpVolume)
 
 				vmi := SetupVMIFromVM(vm)
 				Expect(vmi.Spec.Volumes).To(BeEmpty())
-
-			},
-				Entry("in phase Unmounting", v1.MemoryDumpUnmounting),
-				Entry("in phase Completed", v1.MemoryDumpCompleted),
-				Entry("in phase Dissociating", v1.MemoryDumpDissociating),
-			)
+			})
 
 		})
 
@@ -4126,26 +4059,22 @@ var _ = Describe("VirtualMachine", func() {
 					vm, vmi = watchtesting.DefaultVirtualMachine(true)
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "test1",
-						VolumeSource: v1.VolumeSource{
-							DataVolume: &v1.DataVolumeSource{
-								Name: "dv1",
-							},
+						DataVolume: &v1.DataVolumeSource{
+							Name: "dv1",
 						},
 					})
 
 					vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "dv1",
-							Namespace: vm.Namespace,
-						},
+						Name:      "dv1",
+						Namespace: vm.Namespace,
 					})
 				})
 
 				DescribeTable("Should set a appropriate status when DataVolume exists but not bound", func(running bool, phase cdiv1.DataVolumePhase, status v1.VirtualMachinePrintableStatus) {
 					if running {
-						vm.Spec.RunStrategy = pointer.P(v1.RunStrategyAlways)
+						vm.Spec.RunStrategy = new(v1.RunStrategyAlways)
 					} else {
-						vm.Spec.RunStrategy = pointer.P(v1.RunStrategyHalted)
+						vm.Spec.RunStrategy = new(v1.RunStrategyHalted)
 					}
 
 					vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -4157,10 +4086,8 @@ var _ = Describe("VirtualMachine", func() {
 					controller.dataVolumeStore.Add(dv)
 
 					pvc := k8sv1.PersistentVolumeClaim{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      dv.Name,
-							Namespace: dv.Namespace,
-						},
+						Name:      dv.Name,
+						Namespace: dv.Namespace,
 						Status: k8sv1.PersistentVolumeClaimStatus{
 							Phase: k8sv1.ClaimPending,
 						},
@@ -4273,18 +4200,14 @@ var _ = Describe("VirtualMachine", func() {
 				It("Should set a Provisioning status when one DataVolume is ready and another isn't", func() {
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "test2",
-						VolumeSource: v1.VolumeSource{
-							DataVolume: &v1.DataVolumeSource{
-								Name: "dv2",
-							},
+						DataVolume: &v1.DataVolumeSource{
+							Name: "dv2",
 						},
 					})
 
 					vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "dv2",
-							Namespace: vm.Namespace,
-						},
+						Name:      "dv2",
+						Namespace: vm.Namespace,
 					})
 
 					vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -4357,11 +4280,8 @@ var _ = Describe("VirtualMachine", func() {
 					vm, _ = watchtesting.DefaultVirtualMachine(true)
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "test1",
-						VolumeSource: v1.VolumeSource{
-							PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-								ClaimName: "pvc1",
-							}},
-						},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "pvc1"},
 					})
 
 					vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -4371,10 +4291,8 @@ var _ = Describe("VirtualMachine", func() {
 
 				DescribeTable("Should set a WaitingForVolumeBinding status when PersistentVolumeClaim exists but unbound", func(pvcPhase k8sv1.PersistentVolumeClaimPhase) {
 					pvc := k8sv1.PersistentVolumeClaim{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "pvc1",
-							Namespace: vm.Namespace,
-						},
+						Name:      "pvc1",
+						Namespace: vm.Namespace,
 						Status: k8sv1.PersistentVolumeClaimStatus{
 							Phase: pvcPhase,
 						},
@@ -4399,15 +4317,12 @@ var _ = Describe("VirtualMachine", func() {
 
 					vm, _ = watchtesting.DefaultVirtualMachine(true)
 					vm.Spec.Running = nil
-					vm.Spec.RunStrategy = pointer.P(v1.RunStrategyRerunOnFailure)
+					vm.Spec.RunStrategy = new(v1.RunStrategyRerunOnFailure)
 					vm.Status.RunStrategy = v1.RunStrategyRerunOnFailure
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "test1",
-						VolumeSource: v1.VolumeSource{
-							PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-								ClaimName: "pvc1",
-							}},
-						},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "pvc1"},
 					})
 
 					vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -4415,10 +4330,8 @@ var _ = Describe("VirtualMachine", func() {
 					addVirtualMachine(vm)
 
 					pvc := k8sv1.PersistentVolumeClaim{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "pvc1",
-							Namespace: vm.Namespace,
-						},
+						Name:      "pvc1",
+						Namespace: vm.Namespace,
 						Status: k8sv1.PersistentVolumeClaimStatus{
 							Phase: k8sv1.ClaimPending,
 						},
@@ -4655,6 +4568,20 @@ var _ = Describe("VirtualMachine", func() {
 						Reason: virtcontroller.FailedPvcNotFoundReason,
 					},
 				),
+				Entry("ErrorPvcNotFound for a missing VirtualMachineState PVC", v1.VirtualMachineStatusPvcNotFound,
+					v1.VirtualMachineInstanceCondition{
+						Type:   v1.VirtualMachineInstanceSynchronized,
+						Status: k8sv1.ConditionFalse,
+						Reason: virtcontroller.VirtualMachineStatePVCNotFoundReason,
+					},
+				),
+				Entry("ErrorVMStateInUse", v1.VirtualMachineStatusVMStateInUse,
+					v1.VirtualMachineInstanceCondition{
+						Type:   v1.VirtualMachineInstanceSynchronized,
+						Status: k8sv1.ConditionFalse,
+						Reason: virtcontroller.VirtualMachineStateInUseReason,
+					},
+				),
 			)
 
 			DescribeTable("should set an ImagePullBackOff/ErrPullImage statuses according to VMI Synchronized condition", func(reason string, expectedStatus v1.VirtualMachinePrintableStatus) {
@@ -4759,16 +4686,12 @@ var _ = Describe("VirtualMachine", func() {
 				)
 
 				instancetypeObj = &instancetypev1beta1.VirtualMachineInstancetype{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
-						Kind:       "VirtualMachineInstancetype",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name:       "instancetype",
-						Namespace:  vm.Namespace,
-						UID:        resourceUID,
-						Generation: resourceGeneration,
-					},
+					APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
+					Kind:       "VirtualMachineInstancetype",
+					Name:       "instancetype",
+					Namespace:  vm.Namespace,
+					UID:        resourceUID,
+					Generation: resourceGeneration,
 					Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 						CPU: instancetypev1beta1.CPUInstancetype{
 							Guest: uint32(2),
@@ -4785,19 +4708,15 @@ var _ = Describe("VirtualMachine", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				preference = &instancetypev1beta1.VirtualMachinePreference{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:       "preference",
-						Namespace:  vm.Namespace,
-						UID:        resourceUID,
-						Generation: resourceGeneration,
-					},
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
-						Kind:       "VirtualMachinePreference",
-					},
+					Name:       "preference",
+					Namespace:  vm.Namespace,
+					UID:        resourceUID,
+					Generation: resourceGeneration,
+					APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
+					Kind:       "VirtualMachinePreference",
 					Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 						Firmware: &instancetypev1beta1.FirmwarePreferences{
-							DeprecatedPreferredUseEfi: pointer.P(true),
+							DeprecatedPreferredUseEfi: new(true),
 						},
 						Devices: &instancetypev1beta1.DevicePreferences{
 							PreferredDiskBus:        v1.DiskBusVirtio,
@@ -4861,7 +4780,7 @@ var _ = Describe("VirtualMachine", func() {
 					Name: preference.Name,
 					Kind: instancetypeapi.SingularPreferenceResourceName,
 				}
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyHalted)
+				vm.Spec.RunStrategy = new(v1.RunStrategyHalted)
 
 				var err error
 				vm, err = virtClient.VirtualMachine(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -4878,7 +4797,7 @@ var _ = Describe("VirtualMachine", func() {
 
 				vm.Spec.Instancetype = nil
 				vm.Spec.Preference = nil
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyAlways)
+				vm.Spec.RunStrategy = new(v1.RunStrategyAlways)
 
 				vm, err = virtClient.VirtualMachine(vm.Namespace).Update(context.TODO(), vm, metav1.UpdateOptions{})
 				Expect(err).ToNot(HaveOccurred())
@@ -4915,18 +4834,14 @@ var _ = Describe("VirtualMachine", func() {
 
 				BeforeEach(func() {
 					clusterPreference = &instancetypev1beta1.VirtualMachineClusterPreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:       "clusterPreference",
-							UID:        resourceUID,
-							Generation: resourceGeneration,
-						},
-						TypeMeta: metav1.TypeMeta{
-							APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
-							Kind:       "VirtualMachineClusterPreference",
-						},
+						Name:       "clusterPreference",
+						UID:        resourceUID,
+						Generation: resourceGeneration,
+						APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
+						Kind:       "VirtualMachineClusterPreference",
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							Firmware: &instancetypev1beta1.FirmwarePreferences{
-								DeprecatedPreferredUseEfi: pointer.P(true),
+								DeprecatedPreferredUseEfi: new(true),
 							},
 							Devices: &instancetypev1beta1.DevicePreferences{
 								PreferredDiskBus:        v1.DiskBusVirtio,
@@ -4975,15 +4890,13 @@ var _ = Describe("VirtualMachine", func() {
 				It("should apply preferredAutoattachPodInterface and skip adding default network interface", func() {
 
 					autoattachPodInterfacePreference := &instancetypev1beta1.VirtualMachinePreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:       "autoattachPodInterfacePreference",
-							Namespace:  vm.Namespace,
-							UID:        resourceUID,
-							Generation: resourceGeneration,
-						},
+						Name:       "autoattachPodInterfacePreference",
+						Namespace:  vm.Namespace,
+						UID:        resourceUID,
+						Generation: resourceGeneration,
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							Devices: &instancetypev1beta1.DevicePreferences{
-								PreferredAutoattachPodInterface: pointer.P(false),
+								PreferredAutoattachPodInterface: new(false),
 							},
 						},
 					}
@@ -5031,10 +4944,8 @@ var _ = Describe("VirtualMachine", func() {
 					vm.Spec.Template.Spec.Domain.Devices.Disks = []v1.Disk{
 						{
 							Name: presentVolumeName,
-							DiskDevice: v1.DiskDevice{
-								Disk: &v1.DiskTarget{
-									Bus: v1.DiskBusSATA,
-								},
+							Disk: &v1.DiskTarget{
+								Bus: v1.DiskBusSATA,
 							},
 						},
 					}
@@ -5078,7 +4989,7 @@ var _ = Describe("VirtualMachine", func() {
 						Kind: instancetypeapi.SingularPreferenceResourceName,
 					}
 
-					vm.Spec.Template.Spec.Domain.Devices.AutoattachInputDevice = pointer.P(true)
+					vm.Spec.Template.Spec.Domain.Devices.AutoattachInputDevice = new(true)
 
 					expectedPreferenceRevision, err := revision.CreateControllerRevision(vm, preference)
 					Expect(err).ToNot(HaveOccurred())
@@ -5104,15 +5015,13 @@ var _ = Describe("VirtualMachine", func() {
 				It("should apply preferences to preferredAutoattachInputDevice attached input device", func() {
 
 					autoattachInputDevicePreference := &instancetypev1beta1.VirtualMachinePreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:       "autoattachInputDevicePreference",
-							Namespace:  vm.Namespace,
-							UID:        resourceUID,
-							Generation: resourceGeneration,
-						},
+						Name:       "autoattachInputDevicePreference",
+						Namespace:  vm.Namespace,
+						UID:        resourceUID,
+						Generation: resourceGeneration,
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							Devices: &instancetypev1beta1.DevicePreferences{
-								PreferredAutoattachInputDevice: pointer.P(true),
+								PreferredAutoattachInputDevice: new(true),
 								PreferredInputBus:              v1.InputBusVirtio,
 								PreferredInputType:             v1.InputTypeTablet,
 							},
@@ -5150,15 +5059,13 @@ var _ = Describe("VirtualMachine", func() {
 				It("should apply preferredAutoattachInputDevice and skip adding default input device", func() {
 
 					autoattachInputDevicePreference := &instancetypev1beta1.VirtualMachinePreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:       "preferredAutoattachInputDevicePreference",
-							Namespace:  vm.Namespace,
-							UID:        resourceUID,
-							Generation: resourceGeneration,
-						},
+						Name:       "preferredAutoattachInputDevicePreference",
+						Namespace:  vm.Namespace,
+						UID:        resourceUID,
+						Generation: resourceGeneration,
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							Devices: &instancetypev1beta1.DevicePreferences{
-								PreferredAutoattachInputDevice: pointer.P(false),
+								PreferredAutoattachInputDevice: new(false),
 							},
 						},
 					}
@@ -5234,7 +5141,7 @@ var _ = Describe("VirtualMachine", func() {
 					Configuration: v1.KubeVirtConfiguration{
 						NetworkConfiguration: &v1.NetworkConfiguration{
 							NetworkInterface:               string(v1.DeprecatedSlirpInterface),
-							DeprecatedPermitSlirpInterface: pointer.P(true),
+							DeprecatedPermitSlirpInterface: new(true),
 						},
 					},
 				},
@@ -5367,15 +5274,15 @@ var _ = Describe("VirtualMachine", func() {
 			Expect(vmi.Spec.Domain.Devices.Inputs).To(matcher)
 
 		},
-			Entry("add default input device when enabled in VirtualMachine", pointer.P(true), []v1.Input{},
+			Entry("add default input device when enabled in VirtualMachine", new(true), []v1.Input{},
 				ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
 					"Name": Equal("default-0"),
 				}))),
-			Entry("not add default input device when disabled by VirtualMachine", pointer.P(false), []v1.Input{},
+			Entry("not add default input device when disabled by VirtualMachine", new(false), []v1.Input{},
 				BeEmpty()),
 			Entry("not add default input device by default", nil, []v1.Input{},
 				BeEmpty()),
-			Entry("not add default input device when devices already present in VirtualMachine", pointer.P(true), []v1.Input{{Name: "existing-0"}},
+			Entry("not add default input device when devices already present in VirtualMachine", new(true), []v1.Input{{Name: "existing-0"}},
 				ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
 					"Name": Equal("existing-0"),
 				}))),
@@ -5403,7 +5310,7 @@ var _ = Describe("VirtualMachine", func() {
 						Spec: v1.KubeVirtSpec{
 							Configuration: v1.KubeVirtConfiguration{
 								LiveUpdateConfiguration: &v1.LiveUpdateConfiguration{
-									MaxCpuSockets: pointer.P(maxSocketsFromConfig),
+									MaxCpuSockets: new(maxSocketsFromConfig),
 								},
 								VMRolloutStrategy: &liveUpdate,
 							},
@@ -6096,12 +6003,10 @@ var _ = Describe("VirtualMachine", func() {
 						Name: "vol1"})
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "vol3",
-						VolumeSource: v1.VolumeSource{
-							PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-								PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{ClaimName: "updated-vol3"}},
-						},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "updated-vol3"},
 					})
-					vm.Spec.UpdateVolumesStrategy = pointer.P(v1.UpdateVolumesStrategyMigration)
+					vm.Spec.UpdateVolumesStrategy = new(v1.UpdateVolumesStrategyMigration)
 					vmi.Spec.Domain.Devices.Filesystems = append(vmi.Spec.Domain.Devices.Filesystems,
 						v1.Filesystem{
 							Name:     "vol3",
@@ -6111,10 +6016,8 @@ var _ = Describe("VirtualMachine", func() {
 						v1.Volume{Name: "vol2"},
 						v1.Volume{
 							Name: "vol3",
-							VolumeSource: v1.VolumeSource{
-								PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-									PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{ClaimName: "vol3"}},
-							},
+							PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+								ClaimName: "vol3"},
 						},
 					)
 					controller.handleVolumeUpdateRequest(vm, vmi)
@@ -6282,16 +6185,12 @@ var _ = Describe("VirtualMachine", func() {
 					controllerrevisionInformerStore = controllerrevisionInformer.GetStore()
 
 					originalInstancetype = &instancetypev1beta1.VirtualMachineInstancetype{
-						TypeMeta: metav1.TypeMeta{
-							APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
-							Kind:       "VirtualMachineInstancetype",
-						},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:       "instancetype",
-							Namespace:  originalVM.Namespace,
-							UID:        resourceUID,
-							Generation: resourceGeneration,
-						},
+						APIVersion: instancetypev1beta1.SchemeGroupVersion.String(),
+						Kind:       "VirtualMachineInstancetype",
+						Name:       "instancetype",
+						Namespace:  originalVM.Namespace,
+						UID:        resourceUID,
+						Generation: resourceGeneration,
 						Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 							CPU: instancetypev1beta1.CPUInstancetype{
 								Guest: uint32(2),
@@ -6361,7 +6260,7 @@ var _ = Describe("VirtualMachine", func() {
 					updatedInstancetype.Spec.Memory.Guest = resource.MustParse("256M")
 
 					// Enabling DedicatedCPUPlacement is not a supported live updatable attribute and should require a reboot
-					updatedInstancetype.Spec.CPU.DedicatedCPUPlacement = pointer.P(true)
+					updatedInstancetype.Spec.CPU.DedicatedCPUPlacement = new(true)
 
 					updatedRevision, err := revision.CreateControllerRevision(originalVM, updatedInstancetype)
 					Expect(err).ToNot(HaveOccurred())
@@ -6440,7 +6339,7 @@ var _ = Describe("VirtualMachine", func() {
 				var maxSockets uint32 = 8
 
 				By("Setting a cluster-wide CPU maxSockets value")
-				kv.Spec.Configuration.LiveUpdateConfiguration.MaxCpuSockets = pointer.P(maxSockets)
+				kv.Spec.Configuration.LiveUpdateConfiguration.MaxCpuSockets = new(maxSockets)
 				testutils.UpdateFakeKubeVirtClusterConfig(kvStore, kv)
 
 				By("Creating a VM with CPU sockets set to the cluster maxiumum")
@@ -6632,7 +6531,7 @@ var _ = Describe("VirtualMachine", func() {
 
 			Context("for hotplugged volumes", func() {
 				BeforeEach(func() {
-					kv.Spec.Configuration.VMRolloutStrategy = pointer.P(stage)
+					kv.Spec.Configuration.VMRolloutStrategy = new(stage)
 					testutils.UpdateFakeKubeVirtClusterConfig(kvStore, kv)
 
 				})
@@ -6646,9 +6545,7 @@ var _ = Describe("VirtualMachine", func() {
 					}
 					disk := v1.Disk{
 						Name: "hotplug",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI},
-						}}
+						Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI}}
 					vm.Status.VolumeRequests = append(vm.Status.VolumeRequests, v1.VirtualMachineVolumeRequest{
 						AddVolumeOptions: &v1.AddVolumeOptions{
 							Name:         "hotplug",
@@ -6697,18 +6594,14 @@ var _ = Describe("VirtualMachine", func() {
 					By("Adding hotpluggable DataVolume to VM spec")
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "hotplug-vol",
-						VolumeSource: v1.VolumeSource{
-							DataVolume: &v1.DataVolumeSource{
-								Name:         "hotplug-dv",
-								Hotpluggable: true,
-							},
+						DataVolume: &v1.DataVolumeSource{
+							Name:         "hotplug-dv",
+							Hotpluggable: true,
 						},
 					})
 					vm.Spec.Template.Spec.Domain.Devices.Disks = append(vm.Spec.Template.Spec.Domain.Devices.Disks, v1.Disk{
 						Name: "hotplug-vol",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI},
-						},
+						Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI},
 					})
 
 					vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -6722,8 +6615,8 @@ var _ = Describe("VirtualMachine", func() {
 					Expect(vm).To(matcher.HaveConditionMissingOrFalse(v1.VirtualMachineRestartRequired))
 				},
 					Entry("with no rollout strategy", nil),
-					Entry("with Stage rollout strategy", pointer.P(v1.VMRolloutStrategyStage)),
-					Entry("with LiveUpdate rollout strategy", pointer.P(v1.VMRolloutStrategyLiveUpdate)),
+					Entry("with Stage rollout strategy", new(v1.VMRolloutStrategyStage)),
+					Entry("with LiveUpdate rollout strategy", new(v1.VMRolloutStrategyLiveUpdate)),
 				)
 
 				DescribeTable("should NOT appear for hotpluggable PVC regardless of rollout strategy", func(strategy *v1.VMRolloutStrategy) {
@@ -6743,20 +6636,14 @@ var _ = Describe("VirtualMachine", func() {
 					By("Adding hotpluggable PVC volume to VM spec")
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "hotplug-pvc",
-						VolumeSource: v1.VolumeSource{
-							PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-								PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-									ClaimName: "hotplug-claim",
-								},
-								Hotpluggable: true,
-							},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName:    "hotplug-claim",
+							Hotpluggable: true,
 						},
 					})
 					vm.Spec.Template.Spec.Domain.Devices.Disks = append(vm.Spec.Template.Spec.Domain.Devices.Disks, v1.Disk{
 						Name: "hotplug-pvc",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI},
-						},
+						Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI},
 					})
 
 					vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -6770,8 +6657,8 @@ var _ = Describe("VirtualMachine", func() {
 					Expect(vm).To(matcher.HaveConditionMissingOrFalse(v1.VirtualMachineRestartRequired))
 				},
 					Entry("with no rollout strategy", nil),
-					Entry("with Stage rollout strategy", pointer.P(v1.VMRolloutStrategyStage)),
-					Entry("with LiveUpdate rollout strategy", pointer.P(v1.VMRolloutStrategyLiveUpdate)),
+					Entry("with Stage rollout strategy", new(v1.VMRolloutStrategyStage)),
+					Entry("with LiveUpdate rollout strategy", new(v1.VMRolloutStrategyLiveUpdate)),
 				)
 
 				DescribeTable("should appear for non-hotpluggable volumes regardless of rollout strategy", func(strategy *v1.VMRolloutStrategy) {
@@ -6791,18 +6678,14 @@ var _ = Describe("VirtualMachine", func() {
 					By("Adding non-hotpluggable volume to VM spec")
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 						Name: "regular-vol",
-						VolumeSource: v1.VolumeSource{
-							DataVolume: &v1.DataVolumeSource{
-								Name:         "regular-dv",
-								Hotpluggable: false,
-							},
+						DataVolume: &v1.DataVolumeSource{
+							Name:         "regular-dv",
+							Hotpluggable: false,
 						},
 					})
 					vm.Spec.Template.Spec.Domain.Devices.Disks = append(vm.Spec.Template.Spec.Domain.Devices.Disks, v1.Disk{
 						Name: "regular-vol",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{Bus: v1.DiskBusVirtio},
-						},
+						Disk: &v1.DiskTarget{Bus: v1.DiskBusVirtio},
 					})
 
 					vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -6816,8 +6699,8 @@ var _ = Describe("VirtualMachine", func() {
 					Expect(vm).To(matcher.HaveConditionTrue(v1.VirtualMachineRestartRequired))
 				},
 					Entry("with no rollout strategy", nil),
-					Entry("with Stage rollout strategy", pointer.P(v1.VMRolloutStrategyStage)),
-					Entry("with LiveUpdate rollout strategy", pointer.P(v1.VMRolloutStrategyLiveUpdate)),
+					Entry("with Stage rollout strategy", new(v1.VMRolloutStrategyStage)),
+					Entry("with LiveUpdate rollout strategy", new(v1.VMRolloutStrategyLiveUpdate)),
 				)
 
 				DescribeTable("should appear when mixing hotpluggable and non-hotpluggable volumes", func(strategy *v1.VMRolloutStrategy) {
@@ -6838,35 +6721,27 @@ var _ = Describe("VirtualMachine", func() {
 					vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes,
 						v1.Volume{
 							Name: "hotplug-vol",
-							VolumeSource: v1.VolumeSource{
-								DataVolume: &v1.DataVolumeSource{
-									Name:         "hotplug-dv",
-									Hotpluggable: true,
-								},
+							DataVolume: &v1.DataVolumeSource{
+								Name:         "hotplug-dv",
+								Hotpluggable: true,
 							},
 						},
 						v1.Volume{
 							Name: "regular-vol",
-							VolumeSource: v1.VolumeSource{
-								DataVolume: &v1.DataVolumeSource{
-									Name:         "regular-dv",
-									Hotpluggable: false,
-								},
+							DataVolume: &v1.DataVolumeSource{
+								Name:         "regular-dv",
+								Hotpluggable: false,
 							},
 						},
 					)
 					vm.Spec.Template.Spec.Domain.Devices.Disks = append(vm.Spec.Template.Spec.Domain.Devices.Disks,
 						v1.Disk{
 							Name: "hotplug-vol",
-							DiskDevice: v1.DiskDevice{
-								Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI},
-							},
+							Disk: &v1.DiskTarget{Bus: v1.DiskBusSCSI},
 						},
 						v1.Disk{
 							Name: "regular-vol",
-							DiskDevice: v1.DiskDevice{
-								Disk: &v1.DiskTarget{Bus: v1.DiskBusVirtio},
-							},
+							Disk: &v1.DiskTarget{Bus: v1.DiskBusVirtio},
 						},
 					)
 
@@ -6881,8 +6756,8 @@ var _ = Describe("VirtualMachine", func() {
 					Expect(vm).To(matcher.HaveConditionTrue(v1.VirtualMachineRestartRequired))
 				},
 					Entry("with no rollout strategy", nil),
-					Entry("with Stage rollout strategy", pointer.P(v1.VMRolloutStrategyStage)),
-					Entry("with LiveUpdate rollout strategy", pointer.P(v1.VMRolloutStrategyLiveUpdate)),
+					Entry("with Stage rollout strategy", new(v1.VMRolloutStrategyStage)),
+					Entry("with LiveUpdate rollout strategy", new(v1.VMRolloutStrategyLiveUpdate)),
 				)
 			})
 
@@ -6924,7 +6799,7 @@ var _ = Describe("VirtualMachine", func() {
 			It("when starting a VM with RerunOnFailure the VM should get started", func() {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
 				vm.Spec.Running = nil
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyRerunOnFailure)
+				vm.Spec.RunStrategy = new(v1.RunStrategyRerunOnFailure)
 
 				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 				Expect(err).ToNot(HaveOccurred())
@@ -6940,19 +6815,15 @@ var _ = Describe("VirtualMachine", func() {
 			It("when starting a VM with Manual and DVs are not ready the start request should not get trimmed", func() {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
 				vm.Spec.Running = nil
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyManual)
+				vm.Spec.RunStrategy = new(v1.RunStrategyManual)
 				vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 					Name: "test1",
-					VolumeSource: v1.VolumeSource{
-						DataVolume: &v1.DataVolumeSource{
-							Name: "dv1",
-						},
+					DataVolume: &v1.DataVolumeSource{
+						Name: "dv1",
 					},
 				})
 				vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, v1.DataVolumeTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "dv1",
-					},
+					Name: "dv1",
 				})
 
 				shouldFailDataVolumeCreationNoResourceFound()
@@ -6990,7 +6861,7 @@ var _ = Describe("VirtualMachine", func() {
 			DescribeTable("The VM should get started when switching to RerunOnFailure from", func(runStrategy v1.VirtualMachineRunStrategy) {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
 				vm.Spec.Running = nil
-				vm.Spec.RunStrategy = pointer.P(runStrategy)
+				vm.Spec.RunStrategy = new(runStrategy)
 
 				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 				Expect(err).ToNot(HaveOccurred())
@@ -7002,7 +6873,7 @@ var _ = Describe("VirtualMachine", func() {
 				Expect(err).To(MatchError(k8serrors.IsNotFound, "IsNotFound"))
 
 				By("Change RunStrategy")
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyRerunOnFailure)
+				vm.Spec.RunStrategy = new(v1.RunStrategyRerunOnFailure)
 
 				vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Update(context.TODO(), vm, metav1.UpdateOptions{})
 				Expect(err).ToNot(HaveOccurred())
@@ -7021,11 +6892,11 @@ var _ = Describe("VirtualMachine", func() {
 			DescribeTable("shouldStartRerunOnFailure should", func(stateChangeRequests []v1.VirtualMachineStateChangeRequest, statusRunStrategy v1.VirtualMachineRunStrategy, expected bool) {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
 				vm.Spec.Running = nil
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyRerunOnFailure)
+				vm.Spec.RunStrategy = new(v1.RunStrategyRerunOnFailure)
 				vm.Status.StateChangeRequests = stateChangeRequests
 				vm.Status.RunStrategy = statusRunStrategy
 
-				result := shouldStartRerunOnFailure(vm, v1.RunStrategyRerunOnFailure)
+				result := virtcontroller.ShouldStartRerunOnFailure(vm, v1.RunStrategyRerunOnFailure)
 				Expect(result).To(Equal(expected))
 			},
 				Entry("return true when VM was never started (empty status RunStrategy)",
@@ -7063,7 +6934,7 @@ var _ = Describe("VirtualMachine", func() {
 			It("should not start a RerunOnFailure VM that was manually stopped", func() {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
 				vm.Spec.Running = nil
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyRerunOnFailure)
+				vm.Spec.RunStrategy = new(v1.RunStrategyRerunOnFailure)
 				vm.Status.RunStrategy = v1.RunStrategyRerunOnFailure
 
 				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
@@ -7079,7 +6950,7 @@ var _ = Describe("VirtualMachine", func() {
 			It("The VM should get restarted when doing RerunOnFailure -> Halted -> RerunOnFailure", func() {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
 				vm.Spec.Running = nil
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyRerunOnFailure)
+				vm.Spec.RunStrategy = new(v1.RunStrategyRerunOnFailure)
 
 				vm, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Create(context.TODO(), vm, metav1.CreateOptions{})
 				Expect(err).ToNot(HaveOccurred())
@@ -7103,7 +6974,7 @@ var _ = Describe("VirtualMachine", func() {
 				clearExpectations(vm)
 
 				By("Change RunStrategy to Halted")
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyHalted)
+				vm.Spec.RunStrategy = new(v1.RunStrategyHalted)
 
 				vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Update(context.TODO(), vm, metav1.UpdateOptions{})
 				Expect(err).ToNot(HaveOccurred())
@@ -7127,7 +6998,7 @@ var _ = Describe("VirtualMachine", func() {
 				Expect(err).To(MatchError(k8serrors.IsNotFound, "IsNotFound"))
 
 				By("Change RunStrategy back to RerunOnFailure")
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyRerunOnFailure)
+				vm.Spec.RunStrategy = new(v1.RunStrategyRerunOnFailure)
 
 				vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Update(context.TODO(), vm, metav1.UpdateOptions{})
 				Expect(err).ToNot(HaveOccurred())
@@ -7144,7 +7015,7 @@ var _ = Describe("VirtualMachine", func() {
 			It("when issuing a restart a VM with Always should get restarted", func() {
 				vm, _ := watchtesting.DefaultVirtualMachine(true)
 				vm.Spec.Running = nil
-				vm.Spec.RunStrategy = pointer.P(v1.RunStrategyAlways)
+				vm.Spec.RunStrategy = new(v1.RunStrategyAlways)
 
 				key, err := virtcontroller.KeyFunc(vm)
 				Expect(err).To(Not(HaveOccurred()))
@@ -7224,6 +7095,100 @@ var _ = Describe("VirtualMachine", func() {
 		})
 
 		Context("startVMI", func() {
+			DescribeTable("should ignore an overlay annotation without controller-managed overlay state", func(reference string) {
+				vm, vmi := watchtesting.DefaultVirtualMachine(false)
+				vmi.Status.Phase = v1.Failed
+				vmi.Annotations = map[string]string{storagetypes.OverlaySnapshotReferenceAnnotation: reference}
+				pending, err := snapshotoverlay.SyncUncommittedOverlays(vm, vmi)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(pending).To(BeFalse())
+				Expect(vm).To(matcher.HaveConditionMissingOrFalse(v1.VirtualMachineManualRecoveryRequired))
+				Expect(virtFakeClient.Actions()).To(BeEmpty())
+			},
+				Entry("malformed reference", "invalid"),
+				Entry("unverified reference", `{"contentUID":"content-uid","scratchPVCUID":"scratch-uid"}`),
+			)
+			It("should wait for the removal of a scratch volume the launcher was never asked to use", func() {
+				vm, vmi := watchtesting.DefaultVirtualMachine(false)
+				vmi.Status.Phase = v1.Failed
+				vmi.Spec.UtilityVolumes = []v1.UtilityVolume{{Name: "scratch", Type: new(v1.SnapshotOverlay)}}
+				pending, err := snapshotoverlay.SyncUncommittedOverlays(vm, vmi)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(pending).To(BeTrue())
+				Expect(vm).To(matcher.HaveConditionMissingOrFalse(v1.VirtualMachineManualRecoveryRequired))
+			})
+			It("should not block the VM again from a final VMI it already recorded", func() {
+				vm, vmi := watchtesting.DefaultVirtualMachine(false)
+				vmi.Status.Phase, vmi.Finalizers = v1.Failed, nil
+				vmi.Annotations = map[string]string{storagetypes.OverlaySnapshotReferenceAnnotation: `{"contentUID":"content-uid","scratchPVCUID":"scratch-uid"}`}
+				vmi.Spec.UtilityVolumes = []v1.UtilityVolume{{Name: "snap-scratch-content-uid", Type: new(v1.SnapshotOverlay)}}
+				vmi.Status.Conditions = []v1.VirtualMachineInstanceCondition{{Type: v1.VirtualMachineInstanceOverlaySnapshotActive, Status: k8sv1.ConditionTrue, Reason: v1.VirtualMachineInstanceReasonOverlaysReady}}
+				pending, err := snapshotoverlay.SyncUncommittedOverlays(vm, vmi)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(pending).To(BeFalse())
+				Expect(vm).To(matcher.HaveConditionMissingOrFalse(v1.VirtualMachineManualRecoveryRequired))
+			})
+			DescribeTable("should preserve interrupted snapshot writes before allowing restart", func(phase v1.VirtualMachineInstancePhase, reason string, referenced bool) {
+				vm, vmi := watchtesting.DefaultVirtualMachine(false)
+				vmi.UID, vmi.Status.Phase = "old-vmi", phase
+				vmi.Finalizers = []string{v1.VirtualMachineControllerFinalizer}
+				vmi.Annotations = map[string]string{}
+				if referenced {
+					vmi.Annotations[storagetypes.OverlaySnapshotReferenceAnnotation] = `{"contentUID":"content-uid","scratchPVCUID":"scratch-uid"}`
+					vmi.Spec.UtilityVolumes = []v1.UtilityVolume{{Name: "snap-scratch-content-uid", Type: new(v1.SnapshotOverlay)}}
+				}
+				setGenerationAnnotationOnVmi(vm.Generation, vmi)
+				if reason != "" {
+					vmi.Status.SnapshotOverlayPVCUID = "scratch-uid"
+					vmi.Status.Conditions = []v1.VirtualMachineInstanceCondition{{Type: v1.VirtualMachineInstanceOverlaySnapshotActive, Status: k8sv1.ConditionFalse, Reason: reason}}
+				}
+				Expect(virtFakeClient.Tracker().Add(vm)).To(Succeed())
+				Expect(virtFakeClient.Tracker().Add(vmi)).To(Succeed())
+				blocked := vmi.IsFinal() && referenced && reason == ""
+				virtFakeClient.PrependReactor("patch", "virtualmachineinstances", func(testing.Action) (bool, runtime.Object, error) {
+					if blocked {
+						persisted, err := virtFakeClient.Tracker().Get(v1.SchemeGroupVersion.WithResource("virtualmachines"), vm.Namespace, vm.Name)
+						Expect(err).ToNot(HaveOccurred())
+						Expect(persisted.(*v1.VirtualMachine)).To(matcher.HaveConditionTrue(v1.VirtualMachineManualRecoveryRequired))
+					}
+					return false, nil, nil
+				})
+				Expect(controller.updateStatus(vm.DeepCopy(), vm, vmi, nil, log.Log)).To(Succeed())
+				updated, err := virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Get(context.Background(), vm.Name, metav1.GetOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				condition := virtcontroller.NewVirtualMachineConditionManager().GetCondition(updated, v1.VirtualMachineManualRecoveryRequired)
+				if blocked {
+					Expect(condition).ToNot(BeNil())
+					Expect(condition.Message).To(Equal("Uncommitted writes remain on scratch PVC `snap-scratch-content-uid`. Starting the VM recovers them. If the recovery is refused, commit the overlays manually, then annotate the VM with snapshot.kubevirt.io/overlays-committed=scratch-uid, or restore a completed snapshot and accept losing writes newer than that snapshot."))
+					_, err = controller.startVMI(updated)
+					Expect(err).ToNot(HaveOccurred())
+					for _, action := range virtFakeClient.Actions() {
+						Expect(action.Matches("create", "virtualmachineinstances")).To(BeFalse())
+					}
+				} else {
+					Expect(condition).To(BeNil())
+				}
+				if vmi.IsFinal() && referenced && reason != "" {
+					persisted, err := virtFakeClient.KubevirtV1().VirtualMachineInstances(vm.Namespace).Get(context.Background(), vm.Name, metav1.GetOptions{})
+					Expect(err).ToNot(HaveOccurred())
+					Expect(persisted.Finalizers).To(ContainElement(v1.VirtualMachineControllerFinalizer))
+					delete(vmi.Annotations, storagetypes.OverlaySnapshotReferenceAnnotation)
+					vmi.Spec.UtilityVolumes = nil
+					Expect(controller.updateStatus(updated.DeepCopy(), updated, vmi, nil, log.Log)).To(Succeed())
+					persisted, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(vm.Namespace).Get(context.Background(), vm.Name, metav1.GetOptions{})
+					Expect(err).ToNot(HaveOccurred())
+					Expect(persisted.Finalizers).To(BeEmpty())
+				}
+				Expect(k8sClient.Actions()).To(BeEmpty())
+			},
+				Entry("failed launcher", v1.Failed, "", true),
+				Entry("stopped launcher", v1.Succeeded, "", true),
+				Entry("running launcher", v1.Running, "", true),
+				Entry("cleaned transaction", v1.Failed, "", false),
+				Entry("commit awaiting cleanup", v1.Succeeded, v1.VirtualMachineInstanceReasonOverlayCommitted, true),
+				Entry("preparation failed safely", v1.Failed, v1.VirtualMachineInstanceReasonOverlaySnapshotFailed, true),
+			)
+
 			It("should not start the VMI if the VM has the ManualRecoveryRequiredCondition set", func() {
 				vm := libvmi.NewVirtualMachine(libvmi.New(libvmi.WithNamespace(metav1.NamespaceDefault)), libvmistatus.WithVMStatus(libvmistatus.NewVMStatus(libvmistatus.WithVMCondition(v1.VirtualMachineCondition{
 					Type:   v1.VirtualMachineManualRecoveryRequired,
@@ -7235,6 +7200,272 @@ var _ = Describe("VirtualMachine", func() {
 				vmiList, err := virtFakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).List(context.TODO(), metav1.ListOptions{})
 				Expect(err).ToNot(HaveOccurred())
 				Expect(vmiList.Items).To(BeEmpty())
+			})
+		})
+
+		Context("overlay recovery", func() {
+			const (
+				vmUID      = types.UID("vm-uid")
+				contentUID = types.UID("content-uid")
+				scratchUID = types.UID("scratch-uid")
+				dataUID    = types.UID("data-uid")
+			)
+			scratchName := storagetypes.ScratchPVCName(contentUID)
+
+			var (
+				vm      *v1.VirtualMachine
+				content *snapshotv1.VirtualMachineSnapshotContent
+				scratch *k8sv1.PersistentVolumeClaim
+			)
+
+			newPVC := func(name string, uid types.UID) *k8sv1.PersistentVolumeClaim {
+				return &k8sv1.PersistentVolumeClaim{Name: name, Namespace: metav1.NamespaceDefault, UID: uid}
+			}
+
+			addPVC := func(pvc *k8sv1.PersistentVolumeClaim) {
+				Expect(controller.pvcStore.Add(pvc)).To(Succeed())
+				_, err := k8sClient.CoreV1().PersistentVolumeClaims(pvc.Namespace).Create(context.TODO(), pvc, metav1.CreateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			recoverOverlays := func() {
+				virtcontroller.NewVirtualMachineConditionManager().UpdateCondition(vm, &v1.VirtualMachineCondition{
+					Type: v1.VirtualMachineManualRecoveryRequired, Status: k8sv1.ConditionTrue, Reason: storagetypes.UncommittedOverlaysReason,
+				})
+			}
+
+			createdVMIs := func() []v1.VirtualMachineInstance {
+				vmis, err := virtFakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).List(context.TODO(), metav1.ListOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				return vmis.Items
+			}
+
+			expectRecovering := func(vmi v1.VirtualMachineInstance) {
+				Expect(vmi.Annotations).To(HaveKeyWithValue(storagetypes.PendingOverlayRecoveryAnnotation, scratchName))
+				reference, err := storagetypes.GetOverlaySnapshotReference(&vmi)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(reference).To(Equal(&storagetypes.SnapshotOverlayReference{ContentUID: contentUID, ScratchPVCUID: scratchUID}))
+				Expect(vmi.Spec.UtilityVolumes).To(ConsistOf(v1.UtilityVolume{
+					Name: scratchName, ClaimName: scratchName, Type: new(v1.SnapshotOverlay),
+				}))
+				stored, err := k8sClient.CoreV1().PersistentVolumeClaims(metav1.NamespaceDefault).Get(context.TODO(), scratchName, metav1.GetOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(stored.Annotations).To(HaveKeyWithValue(storagetypes.OverlayOwnerVMIUIDAnnotation, string(vmi.UID)))
+			}
+
+			BeforeEach(func() {
+				vm = libvmi.NewVirtualMachine(libvmi.New(
+					libvmi.WithNamespace(metav1.NamespaceDefault),
+					libvmi.WithPersistentVolumeClaim("data", "data-pvc"),
+				))
+				vm.UID = vmUID
+
+				content = &snapshotv1.VirtualMachineSnapshotContent{
+					Name: "content", Namespace: metav1.NamespaceDefault, UID: contentUID,
+					Spec: snapshotv1.VirtualMachineSnapshotContentSpec{
+						Source: snapshotv1.SourceSpec{VirtualMachine: &snapshotv1.VirtualMachine{
+							Name: vm.Name, Namespace: vm.Namespace, UID: vmUID,
+							Spec: *vm.Spec.DeepCopy(),
+						}},
+						VolumeBackups: []snapshotv1.VolumeBackup{{
+							VolumeName:            "data",
+							PersistentVolumeClaim: snapshotv1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-pvc", UID: dataUID}},
+						}},
+					},
+				}
+				_, err := virtFakeClient.SnapshotV1beta1().VirtualMachineSnapshotContents(metav1.NamespaceDefault).Create(context.TODO(), content, metav1.CreateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				virtClient.EXPECT().VirtualMachineSnapshotContent(metav1.NamespaceDefault).
+					Return(virtFakeClient.SnapshotV1beta1().VirtualMachineSnapshotContents(metav1.NamespaceDefault)).AnyTimes()
+
+				scratch = newPVC(scratchName, scratchUID)
+				scratch.Finalizers = []string{storagetypes.OverlayProtectionFinalizer}
+				scratch.Annotations = map[string]string{storagetypes.OverlayOwnerVMIUIDAnnotation: "crashed-vmi-uid"}
+				scratch.OwnerReferences = []metav1.OwnerReference{{Kind: "VirtualMachineSnapshotContent", Name: content.Name, UID: contentUID, Controller: new(true)}}
+				addPVC(newPVC("data-pvc", dataUID))
+
+				virtFakeClient.PrependReactor("create", "virtualmachineinstances", func(action testing.Action) (bool, runtime.Object, error) {
+					action.(testing.CreateAction).GetObject().(*v1.VirtualMachineInstance).UID = "replacement-vmi-uid"
+					return false, nil, nil
+				})
+			})
+
+			It("should not take the recovery annotations from the VM template", func() {
+				vm.Spec.Template.ObjectMeta.Annotations = map[string]string{
+					storagetypes.PendingOverlayRecoveryAnnotation:   scratchName,
+					storagetypes.OverlaySnapshotReferenceAnnotation: `{"contentUID":"content-uid","scratchPVCUID":"scratch-uid"}`,
+				}
+
+				_, err := controller.startVMI(vm)
+				Expect(err).ToNot(HaveOccurred())
+
+				vmis := createdVMIs()
+				Expect(vmis).To(HaveLen(1))
+				Expect(vmis[0].Annotations).ToNot(HaveKey(storagetypes.PendingOverlayRecoveryAnnotation))
+				Expect(vmis[0].Annotations).ToNot(HaveKey(storagetypes.OverlaySnapshotReferenceAnnotation))
+			})
+
+			It("should start a VMI that recovers the overlays of the interrupted snapshot", func() {
+				addPVC(scratch)
+				recoverOverlays()
+
+				_, err := controller.startVMI(vm)
+				Expect(err).ToNot(HaveOccurred())
+
+				vmis := createdVMIs()
+				Expect(vmis).To(HaveLen(1))
+				expectRecovering(vmis[0])
+			})
+
+			// The VM cache can lag behind the VMI going away
+			It("should recover the overlays before the blocking condition is observed", func() {
+				addPVC(scratch)
+
+				_, err := controller.startVMI(vm)
+				Expect(err).ToNot(HaveOccurred())
+
+				vmis := createdVMIs()
+				Expect(vmis).To(HaveLen(1))
+				expectRecovering(vmis[0])
+			})
+
+			// The content copies the VM template, defaulting only completes the VMI
+			It("should recover a VM whose disks are left to defaulting", func() {
+				vm.Spec.Template.Spec.Domain.Devices.Disks = nil
+				content.Spec.Source.VirtualMachine.Spec.Template.Spec.Domain.Devices.Disks = nil
+				_, err := virtFakeClient.SnapshotV1beta1().VirtualMachineSnapshotContents(metav1.NamespaceDefault).Update(context.TODO(), content, metav1.UpdateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				addPVC(scratch)
+				recoverOverlays()
+
+				_, err = controller.startVMI(vm)
+				Expect(err).ToNot(HaveOccurred())
+
+				vmis := createdVMIs()
+				Expect(vmis).To(HaveLen(1))
+				expectRecovering(vmis[0])
+			})
+
+			It("should start normally next to the scratch volume of another VM", func() {
+				content.Spec.Source.VirtualMachine.UID = "another-vm-uid"
+				_, err := virtFakeClient.SnapshotV1beta1().VirtualMachineSnapshotContents(metav1.NamespaceDefault).Update(context.TODO(), content, metav1.UpdateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				addPVC(scratch)
+
+				_, err = controller.startVMI(vm)
+				Expect(err).ToNot(HaveOccurred())
+
+				vmis := createdVMIs()
+				Expect(vmis).To(HaveLen(1))
+				Expect(vmis[0].Annotations).ToNot(HaveKey(storagetypes.PendingOverlayRecoveryAnnotation))
+				Expect(vmis[0].Spec.UtilityVolumes).To(BeEmpty())
+			})
+
+			DescribeTable("should refuse to start rather than lose the overlays", func(change func()) {
+				recoverOverlays()
+				change()
+
+				_, err := controller.startVMI(vm)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(createdVMIs()).To(BeEmpty())
+			},
+				Entry("when the scratch volume is gone", func() {}),
+				Entry("when a volume moved to another PVC", func() {
+					addPVC(scratch)
+					vm.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = "other-pvc"
+				}),
+				Entry("when a backing PVC was recreated", func() {
+					addPVC(scratch)
+					Expect(controller.pvcStore.Update(newPVC("data-pvc", "recreated-uid"))).To(Succeed())
+				}),
+				Entry("when the scratch volume is being deleted", func() {
+					scratch.DeletionTimestamp = new(metav1.Now())
+					addPVC(scratch)
+				}),
+				Entry("when two scratch volumes hold overlays of the VM", func() {
+					addPVC(scratch)
+					other := scratch.DeepCopy()
+					other.Name, other.UID = storagetypes.ScratchPVCName("other-content-uid"), "other-scratch-uid"
+					other.OwnerReferences[0].Name, other.OwnerReferences[0].UID = "other-content", "other-content-uid"
+					addPVC(other)
+					otherContent := content.DeepCopy()
+					otherContent.Name, otherContent.UID = "other-content", "other-content-uid"
+					_, err := virtFakeClient.SnapshotV1beta1().VirtualMachineSnapshotContents(metav1.NamespaceDefault).Create(context.TODO(), otherContent, metav1.CreateOptions{})
+					Expect(err).ToNot(HaveOccurred())
+				}),
+				Entry("when recovery is required for another reason", func() {
+					addPVC(scratch)
+					virtcontroller.NewVirtualMachineConditionManager().UpdateCondition(vm, &v1.VirtualMachineCondition{
+						Type: v1.VirtualMachineManualRecoveryRequired, Status: k8sv1.ConditionTrue, Reason: "VolumeMigration",
+					})
+				}),
+			)
+
+			Context("on a VMI created for the recovery", func() {
+				var vmi *v1.VirtualMachineInstance
+
+				BeforeEach(func() {
+					reference, err := json.Marshal(storagetypes.SnapshotOverlayReference{ContentUID: contentUID, ScratchPVCUID: scratchUID})
+					Expect(err).ToNot(HaveOccurred())
+					vmi = libvmi.New(libvmi.WithNamespace(metav1.NamespaceDefault), libvmi.WithName(vm.Name))
+					vmi.UID = "replacement-vmi-uid"
+					vmi.Annotations = map[string]string{
+						storagetypes.PendingOverlayRecoveryAnnotation:   scratchName,
+						storagetypes.OverlaySnapshotReferenceAnnotation: string(reference),
+					}
+					vmi, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Create(context.TODO(), vmi, metav1.CreateOptions{})
+					Expect(err).ToNot(HaveOccurred())
+				})
+
+				It("should finish a recovery interrupted after the VMI was created", func() {
+					addPVC(scratch)
+
+					Expect(snapshotoverlay.HandlePendingRecovery(virtClient, controller.pvcStore, vm, vmi)).To(Succeed())
+					Expect(createdVMIs()).To(HaveLen(1))
+					expectRecovering(createdVMIs()[0])
+				})
+
+				It("should refuse the scratch volume of another VM", func() {
+					addPVC(scratch)
+					other := vm.DeepCopy()
+					other.UID = "other-vm-uid"
+
+					Expect(snapshotoverlay.HandlePendingRecovery(virtClient, controller.pvcStore, other, vmi)).To(MatchError(ContainSubstring("does not hold overlays of VM")))
+					Expect(createdVMIs()[0].Spec.UtilityVolumes).To(BeEmpty())
+					stored, err := k8sClient.CoreV1().PersistentVolumeClaims(metav1.NamespaceDefault).Get(context.TODO(), scratchName, metav1.GetOptions{})
+					Expect(err).ToNot(HaveOccurred())
+					Expect(stored.Annotations).To(HaveKeyWithValue(storagetypes.OverlayOwnerVMIUIDAnnotation, "crashed-vmi-uid"))
+				})
+
+				It("should leave a released scratch volume to the snapshot controller", func() {
+					scratch.Finalizers = nil
+					addPVC(scratch)
+
+					Expect(snapshotoverlay.HandlePendingRecovery(virtClient, controller.pvcStore, vm, vmi)).To(Succeed())
+					Expect(createdVMIs()[0].Spec.UtilityVolumes).To(BeEmpty())
+				})
+			})
+
+			It("should not let a recovery error hold up a stop", func() {
+				stopped, running := watchtesting.DefaultVirtualMachine(true)
+				stopped.Spec.Running = nil
+				stopped.Spec.RunStrategy = new(v1.RunStrategyHalted)
+				running.Status.Phase = v1.Running
+				running.Annotations = map[string]string{
+					storagetypes.PendingOverlayRecoveryAnnotation:   scratchName,
+					storagetypes.OverlaySnapshotReferenceAnnotation: "{}",
+				}
+
+				stopped, err := virtFakeClient.KubevirtV1().VirtualMachines(stopped.Namespace).Create(context.TODO(), stopped, metav1.CreateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				addVirtualMachine(stopped)
+				running, err = virtFakeClient.KubevirtV1().VirtualMachineInstances(running.Namespace).Create(context.TODO(), running, metav1.CreateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(controller.vmiIndexer.Add(running)).To(Succeed())
+
+				sanityExecute(stopped)
+
+				testutils.ExpectEvent(recorder, common.SuccessfulDeleteVirtualMachineReason)
 			})
 		})
 
@@ -7259,10 +7490,8 @@ var _ = Describe("VirtualMachine", func() {
 					Completed:    true,
 					TargetState:  &v1.VirtualMachineInstanceMigrationTargetState{},
 					SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-						VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-							MigrationUID: "123",
-							SyncAddress:  pointer.P("127.0.0.1:5900"),
-						},
+						MigrationUID: "123",
+						SyncAddress:  new("127.0.0.1:5900"),
 					},
 				}
 				vmi.Status.Phase = v1.Succeeded
@@ -7276,7 +7505,7 @@ var _ = Describe("VirtualMachine", func() {
 				sanityExecute(vm)
 				vm, err = virtFakeClient.KubevirtV1().VirtualMachines(vm.Namespace).Get(context.TODO(), vm.Name, metav1.GetOptions{})
 				Expect(err).ToNot(HaveOccurred())
-				Expect(vm.Spec.RunStrategy).To(Equal(pointer.P(v1.RunStrategyHalted)))
+				Expect(vm.Spec.RunStrategy).To(Equal(new(v1.RunStrategyHalted)))
 			})
 		})
 	})
@@ -7286,6 +7515,12 @@ var _ = Describe("VirtualMachine", func() {
 
 		BeforeEach(func() {
 			vm, vmi = watchtesting.DefaultVirtualMachineWithNames(false, "test", "test")
+		})
+
+		It("should retain the VM-owned snapshot recovery condition", func() {
+			vm.Status.Conditions = []v1.VirtualMachineCondition{{Type: v1.VirtualMachineManualRecoveryRequired, Status: k8sv1.ConditionTrue, Reason: "UncommittedOverlays"}}
+			syncConditions(vm, vmi, nil)
+			Expect(vm).To(matcher.HaveConditionTrue(v1.VirtualMachineManualRecoveryRequired))
 		})
 
 		It("should set ready to false when VMI is nil", func() {
@@ -7340,13 +7575,9 @@ var _ = Describe("VirtualMachine", func() {
 		createPVCVol := func(volName, claimName string, hotpluggable bool) v1.Volume {
 			return v1.Volume{
 				Name: volName,
-				VolumeSource: v1.VolumeSource{
-					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-						Hotpluggable: hotpluggable,
-						PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: claimName,
-						},
-					},
+				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+					Hotpluggable: hotpluggable,
+					ClaimName:    claimName,
 				}}
 		}
 		createDisk := func(name string) v1.Disk {
@@ -7356,10 +7587,8 @@ var _ = Describe("VirtualMachine", func() {
 		}
 		createCDRom := func(name string) v1.Disk {
 			return v1.Disk{
-				Name: name,
-				DiskDevice: v1.DiskDevice{
-					CDRom: &v1.CDRomTarget{},
-				},
+				Name:  name,
+				CDRom: &v1.CDRomTarget{},
 			}
 		}
 		DescribeTable("should be validated for volume updates", func(oldVols, newVols []v1.Volume, expectValid bool) {
@@ -7371,8 +7600,8 @@ var _ = Describe("VirtualMachine", func() {
 			Expect(validLiveUpdateVolumes(&oldVm.Spec, newVm)).To(Equal(expectValid))
 		},
 			Entry("without changes", []v1.Volume{createPVCVol("vol1", "test1", false)}, []v1.Volume{createPVCVol("vol1", "test1", false)}, true),
-			Entry("for container disks", []v1.Volume{{Name: "vol1", VolumeSource: v1.VolumeSource{ContainerDisk: &v1.ContainerDiskSource{Image: "test1"}}}},
-				[]v1.Volume{{Name: "vol1", VolumeSource: v1.VolumeSource{ContainerDisk: &v1.ContainerDiskSource{Image: "test2"}}}}, false),
+			Entry("for container disks", []v1.Volume{{Name: "vol1", ContainerDisk: &v1.ContainerDiskSource{Image: "test1"}}},
+				[]v1.Volume{{Name: "vol1", ContainerDisk: &v1.ContainerDiskSource{Image: "test2"}}}, false),
 			Entry("for a replaced pvc", []v1.Volume{createPVCVol("vol1", "test1", false)}, []v1.Volume{createPVCVol("vol1", "test2", false)}, false),
 			Entry("for an added pvc", []v1.Volume{}, []v1.Volume{createPVCVol("vol1", "test1", false)}, false),
 			Entry("for a removed pvc", []v1.Volume{createPVCVol("vol1", "test1", false)}, []v1.Volume{}, false),
@@ -7393,8 +7622,8 @@ var _ = Describe("VirtualMachine", func() {
 			Expect(validLiveUpdateDisks(&oldVm.Spec, newVm)).To(Equal(expectValid))
 		},
 			Entry("without changes", []v1.Volume{createPVCVol("vol1", "test1", false)}, []v1.Volume{createPVCVol("vol1", "test1", false)}, []v1.Disk{createDisk("vol1")}, []v1.Disk{createDisk("vol1")}, true),
-			Entry("for container disks", []v1.Volume{{Name: "vol1", VolumeSource: v1.VolumeSource{ContainerDisk: &v1.ContainerDiskSource{Image: "test1"}}}},
-				[]v1.Volume{{Name: "vol1", VolumeSource: v1.VolumeSource{ContainerDisk: &v1.ContainerDiskSource{Image: "test2"}}}},
+			Entry("for container disks", []v1.Volume{{Name: "vol1", ContainerDisk: &v1.ContainerDiskSource{Image: "test1"}}},
+				[]v1.Volume{{Name: "vol1", ContainerDisk: &v1.ContainerDiskSource{Image: "test2"}}},
 				[]v1.Disk{createDisk("vol1")}, []v1.Disk{createDisk("vol2")}, false),
 			Entry("for a replaced pvc", []v1.Volume{createPVCVol("vol1", "test1", false)}, []v1.Volume{createPVCVol("vol2", "test2", false)},
 				[]v1.Disk{createDisk("vol1")}, []v1.Disk{createDisk("vol2")}, false),
@@ -7445,7 +7674,7 @@ var _ = Describe("VirtualMachine", func() {
 			}
 		}
 		DescribeTable("and UpdateVolumesStrategy set to Migration", func(vm *v1.VirtualMachine, vmi *v1.VirtualMachineInstance, expectedVolumeMigrationState *v1.VolumeMigrationState, condMatcher gomegatypes.GomegaMatcher) {
-			vm.Spec.UpdateVolumesStrategy = pointer.P(v1.UpdateVolumesStrategyMigration)
+			vm.Spec.UpdateVolumesStrategy = new(v1.UpdateVolumesStrategyMigration)
 			syncVolumeMigration(vm, vmi)
 			Expect(vm.Status.VolumeUpdateState.VolumeMigrationState).To(Equal(expectedVolumeMigrationState))
 			Expect(vm).To(condMatcher)
@@ -7542,27 +7771,27 @@ var _ = Describe("VirtualMachine", func() {
 			}, false),
 			Entry("when RunStrategy is Always", &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					RunStrategy: pointer.P(v1.RunStrategyAlways),
+					RunStrategy: new(v1.RunStrategyAlways),
 				},
 			}, false),
 			Entry("when RunStrategy is RerunOnFailure", &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					RunStrategy: pointer.P(v1.RunStrategyRerunOnFailure),
+					RunStrategy: new(v1.RunStrategyRerunOnFailure),
 				},
 			}, false),
 			Entry("when RunStrategy is Manual", &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					RunStrategy: pointer.P(v1.RunStrategyManual),
+					RunStrategy: new(v1.RunStrategyManual),
 				},
 			}, false),
 			Entry("when RunStrategy is Halted", &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					RunStrategy: pointer.P(v1.RunStrategyHalted),
+					RunStrategy: new(v1.RunStrategyHalted),
 				},
 			}, false),
 			Entry("when RunStrategy is WaitAsReceiver", &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					RunStrategy: pointer.P(v1.RunStrategyWaitAsReceiver),
+					RunStrategy: new(v1.RunStrategyWaitAsReceiver),
 				},
 			}, true),
 		)
@@ -7621,9 +7850,9 @@ var _ = Describe("VirtualMachine", func() {
 
 		addPVCToStore := func(name, namespace string) {
 			pvcStore.Add(&k8sv1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Name: name, Namespace: namespace,
 				Spec: k8sv1.PersistentVolumeClaimSpec{
-					VolumeMode:  pointer.P(k8sv1.PersistentVolumeFilesystem),
+					VolumeMode:  new(k8sv1.PersistentVolumeFilesystem),
 					AccessModes: []k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 					Resources: k8sv1.VolumeResourceRequirements{
 						Requests: k8sv1.ResourceList{

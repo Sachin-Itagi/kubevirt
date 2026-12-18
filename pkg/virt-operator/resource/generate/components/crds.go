@@ -36,9 +36,9 @@ import (
 
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	backupv1alpha1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1beta1 "kubevirt.io/api/backup/v1beta1"
 	virtv1 "kubevirt.io/api/core/v1"
 	exportv1 "kubevirt.io/api/export/v1"
 	exportv1beta1 "kubevirt.io/api/export/v1beta1"
@@ -47,8 +47,6 @@ import (
 	poolv1beta1 "kubevirt.io/api/pool/v1beta1"
 	snapshotv1alpha1 "kubevirt.io/api/snapshot/v1alpha1"
 	snapshotv1beta1 "kubevirt.io/api/snapshot/v1beta1"
-
-	"kubevirt.io/kubevirt/pkg/pointer"
 )
 
 const (
@@ -70,8 +68,8 @@ var (
 	VIRTUALMACHINEEXPORT             = "virtualmachineexports." + exportv1.SchemeGroupVersion.Group
 	MIGRATIONPOLICY                  = "migrationpolicies." + migrationsv1.MigrationPolicyKind.Group
 	VIRTUALMACHINECLONE              = "virtualmachineclones." + clone.GroupName
-	VIRTUALMACHINEBACKUP             = "virtualmachinebackups." + backupv1alpha1.SchemeGroupVersion.Group
-	VIRTUALMACHINEBACKUPTRACKER      = "virtualmachinebackuptrackers." + backupv1alpha1.SchemeGroupVersion.Group
+	VIRTUALMACHINEBACKUP             = "virtualmachinebackups." + backupv1beta1.SchemeGroupVersion.Group
+	VIRTUALMACHINEBACKUPTRACKER      = "virtualmachinebackuptrackers." + backupv1beta1.SchemeGroupVersion.Group
 	PLUGIN                           = "plugins." + plugin.GroupName
 )
 
@@ -100,7 +98,7 @@ func NewInstallStrategyCRDs() ([]*extv1.CustomResourceDefinition, error) {
 	return crds, nil
 }
 
-func addFieldsToVersion(version *extv1.CustomResourceDefinitionVersion, fields ...interface{}) error {
+func addFieldsToVersion(version *extv1.CustomResourceDefinitionVersion, fields ...any) error {
 	for _, field := range fields {
 		switch v := field.(type) {
 		case []extv1.CustomResourceColumnDefinition:
@@ -116,7 +114,7 @@ func addFieldsToVersion(version *extv1.CustomResourceDefinitionVersion, fields .
 	return nil
 }
 
-func addFieldsToAllVersions(crd *extv1.CustomResourceDefinition, fields ...interface{}) error {
+func addFieldsToAllVersions(crd *extv1.CustomResourceDefinition, fields ...any) error {
 	for i := range crd.Spec.Versions {
 		if err := addFieldsToVersion(&crd.Spec.Versions[i], fields...); err != nil {
 			return err
@@ -153,14 +151,10 @@ func patchValidationForAllVersions(crd *extv1.CustomResourceDefinition) error {
 
 func newBlankCrd() *extv1.CustomResourceDefinition {
 	return &extv1.CustomResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apiextensions.k8s.io/v1",
-			Kind:       "CustomResourceDefinition",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{
-				virtv1.AppLabel: "",
-			},
+		APIVersion: "apiextensions.k8s.io/v1",
+		Kind:       "CustomResourceDefinition",
+		Labels: map[string]string{
+			virtv1.AppLabel: "",
 		},
 	}
 }
@@ -256,14 +250,14 @@ func NewPresetCrd() (*extv1.CustomResourceDefinition, error) {
 				Served:             true,
 				Storage:            false,
 				Deprecated:         true,
-				DeprecationWarning: pointer.P("kubevirt.io/v1 VirtualMachineInstancePresets is now deprecated and will be removed in v2."),
+				DeprecationWarning: new("kubevirt.io/v1 VirtualMachineInstancePresets is now deprecated and will be removed in v2."),
 			},
 			{
 				Name:               "v1alpha3",
 				Served:             true,
 				Storage:            true,
 				Deprecated:         true,
-				DeprecationWarning: pointer.P("kubevirt.io/v1alpha3 VirtualMachineInstancePresets is now deprecated and will be removed in v2."),
+				DeprecationWarning: new("kubevirt.io/v1alpha3 VirtualMachineInstancePresets is now deprecated and will be removed in v2."),
 			},
 		},
 		Scope: "Namespaced",
@@ -377,14 +371,10 @@ func NewKubeVirtCrd() (*extv1.CustomResourceDefinition, error) {
 
 	// we use a different label here, so no newBlankCrd()
 	crd := &extv1.CustomResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apiextensions.k8s.io/v1",
-			Kind:       "CustomResourceDefinition",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{
-				"operator.kubevirt.io": "",
-			},
+		APIVersion: "apiextensions.k8s.io/v1",
+		Kind:       "CustomResourceDefinition",
+		Labels: map[string]string{
+			"operator.kubevirt.io": "",
 		},
 	}
 
@@ -653,7 +643,7 @@ func NewVirtualMachineExportCrd() (*extv1.CustomResourceDefinition, error) {
 				Served:             true,
 				Storage:            false,
 				Deprecated:         true,
-				DeprecationWarning: pointer.P("export.kubevirt.io/v1beta1 VirtualMachineExport is now deprecated and will be removed in a future version."),
+				DeprecationWarning: new("export.kubevirt.io/v1beta1 VirtualMachineExport is now deprecated and will be removed in a future version."),
 				Subresources: &extv1.CustomResourceSubresources{
 					Status: &extv1.CustomResourceSubresourceStatus{},
 				},
@@ -701,10 +691,18 @@ func NewVirtualMachineBackupCrd() (*extv1.CustomResourceDefinition, error) {
 
 	crd.ObjectMeta.Name = VIRTUALMACHINEBACKUP
 	crd.Spec = extv1.CustomResourceDefinitionSpec{
-		Group: backupv1alpha1.SchemeGroupVersion.Group,
+		Group: backupv1beta1.SchemeGroupVersion.Group,
 		Versions: []extv1.CustomResourceDefinitionVersion{
 			{
 				Name:    backupv1alpha1.SchemeGroupVersion.Version,
+				Served:  true,
+				Storage: false,
+				Subresources: &extv1.CustomResourceSubresources{
+					Status: &extv1.CustomResourceSubresourceStatus{},
+				},
+			},
+			{
+				Name:    backupv1beta1.SchemeGroupVersion.Version,
 				Served:  true,
 				Storage: true,
 				Subresources: &extv1.CustomResourceSubresources{
@@ -729,8 +727,8 @@ func NewVirtualMachineBackupCrd() (*extv1.CustomResourceDefinition, error) {
 	err := addFieldsToAllVersions(crd, []extv1.CustomResourceColumnDefinition{
 		{Name: "SourceKind", Type: "string", JSONPath: ".spec.source.kind"},
 		{Name: "SourceName", Type: "string", JSONPath: ".spec.source.name"},
-		{Name: "Type", Type: "string", JSONPath: ".status.type"},
 		{Name: "CheckpointName", Type: "string", JSONPath: ".status.checkpointName"},
+		{Name: "StartTime", Type: "date", JSONPath: ".status.startTimestamp"},
 	})
 	if err != nil {
 		return nil, err
@@ -747,10 +745,18 @@ func NewVirtualMachineBackupTrackerCrd() (*extv1.CustomResourceDefinition, error
 
 	crd.ObjectMeta.Name = VIRTUALMACHINEBACKUPTRACKER
 	crd.Spec = extv1.CustomResourceDefinitionSpec{
-		Group: backupv1alpha1.SchemeGroupVersion.Group,
+		Group: backupv1beta1.SchemeGroupVersion.Group,
 		Versions: []extv1.CustomResourceDefinitionVersion{
 			{
 				Name:    backupv1alpha1.SchemeGroupVersion.Version,
+				Served:  true,
+				Storage: false,
+				Subresources: &extv1.CustomResourceSubresources{
+					Status: &extv1.CustomResourceSubresourceStatus{},
+				},
+			},
+			{
+				Name:    backupv1beta1.SchemeGroupVersion.Version,
 				Served:  true,
 				Storage: true,
 				Subresources: &extv1.CustomResourceSubresources{
@@ -993,13 +999,9 @@ func NewVirtualMachineCloneCrd() (*extv1.CustomResourceDefinition, error) {
 // NewKubeVirtPriorityClassCR is used for manifest generation
 func NewKubeVirtPriorityClassCR() *schedulingv1.PriorityClass {
 	return &schedulingv1.PriorityClass{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "scheduling.k8s.io/v1",
-			Kind:       "PriorityClass",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "kubevirt-cluster-critical",
-		},
+		APIVersion: "scheduling.k8s.io/v1",
+		Kind:       "PriorityClass",
+		Name:       "kubevirt-cluster-critical",
 		// 1 billion is the highest value we can set
 		// https://kubernetes.io/docs/concepts/configuration/pod-priority-preemption/#priorityclass
 		Value:         1000000000,

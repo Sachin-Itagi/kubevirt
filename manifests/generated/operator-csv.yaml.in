@@ -30,6 +30,8 @@ metadata:
   namespace: {{.CSVNamespace}}
 spec:
   apiservicedefinitions: {}
+  cleanup:
+    enabled: false
   customresourcedefinitions:
     owned:
     - description: Represents a KubeVirt deployment
@@ -751,9 +753,10 @@ spec:
           - virtualmachineinstances/addvolume
           - virtualmachineinstances/removevolume
           - virtualmachineinstances/backup
-          - virtualmachineinstances/redefine-checkpoint
           - virtualmachineinstances/freeze
           - virtualmachineinstances/unfreeze
+          - virtualmachineinstances/externalsnapshot
+          - virtualmachineinstances/commitsnapshot
           - virtualmachineinstances/reset
           - virtualmachineinstances/softreboot
           - virtualmachineinstances/sev/setupsession
@@ -864,11 +867,19 @@ spec:
           - resource.k8s.io
           resources:
           - resourceslices
+          verbs:
+          - list
+          - watch
+          - get
+        - apiGroups:
+          - resource.k8s.io
+          resources:
           - resourceclaims
           verbs:
           - list
           - watch
           - get
+          - create
         - apiGroups:
           - kubevirt.io
           resources:
@@ -925,15 +936,6 @@ spec:
           - get
           - list
           - watch
-        - apiGroups:
-          - backup.kubevirt.io
-          resources:
-          - virtualmachinebackuptrackers
-          - virtualmachinebackuptrackers/status
-          verbs:
-          - list
-          - watch
-          - patch
         - apiGroups:
           - plugin.kubevirt.io
           resources:
@@ -1031,6 +1033,7 @@ spec:
           - virtualmachineinstances/vnc
           - virtualmachineinstances/vnc/screenshot
           - virtualmachineinstances/portforward
+          - virtualmachineinstances/vsock
           - virtualmachineinstances/guestosinfo
           - virtualmachineinstances/filesystemlist
           - virtualmachineinstances/userlist
@@ -1218,6 +1221,7 @@ spec:
           - virtualmachineinstances/console
           - virtualmachineinstances/vnc
           - virtualmachineinstances/portforward
+          - virtualmachineinstances/vsock
           - virtualmachineinstances/guestosinfo
           - virtualmachineinstances/filesystemlist
           - virtualmachineinstances/userlist
@@ -1529,6 +1533,12 @@ spec:
           verbs:
           - get
         - apiGroups:
+          - subresources.kubevirt.io
+          resources:
+          - virtualmachineinstances/redefine-checkpoint
+          verbs:
+          - update
+        - apiGroups:
           - authentication.k8s.io
           resources:
           - tokenreviews
@@ -1743,6 +1753,24 @@ spec:
           - update
           - create
           - patch
+        - apiGroups:
+          - autoscaling
+          resources:
+          - horizontalpodautoscalers
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - delete
+          - patch
+        - apiGroups:
+          - custom.metrics.k8s.io
+          resources:
+          - '*'
+          verbs:
+          - get
+          - list
         - apiGroups:
           - ""
           resources:

@@ -77,10 +77,8 @@ var _ = Describe("Memory dump Subresource api", func() {
 		app        *SubresourceAPIApp
 
 		kv = &v1.KubeVirt{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "kubevirt",
-				Namespace: "kubevirt",
-			},
+			Name:      "kubevirt",
+			Namespace: "kubevirt",
 			Spec: v1.KubeVirtSpec{
 				Configuration: v1.KubeVirtConfiguration{
 					DeveloperConfiguration: &v1.DeveloperConfiguration{},
@@ -100,13 +98,13 @@ var _ = Describe("Memory dump Subresource api", func() {
 		testutils.UpdateFakeKubeVirtClusterConfig(kvStore, kvConfig)
 	}
 
-	disableDeclarativeHotplugFeatureGate := func() {
+	disableUtilityVolumesFeatureGate := func() {
 		testutils.UpdateFakeKubeVirtClusterConfig(kvStore, &v1.KubeVirt{
 			Spec: v1.KubeVirtSpec{
 				Configuration: v1.KubeVirtConfiguration{
 					DeveloperConfiguration: &v1.DeveloperConfiguration{
 						FeatureGates:         make([]string, 0),
-						DisabledFeatureGates: []string{featuregate.DeclarativeHotplugVolumesGate},
+						DisabledFeatureGates: []string{featuregate.UtilityVolumesGate},
 					},
 				},
 			},
@@ -119,9 +117,7 @@ var _ = Describe("Memory dump Subresource api", func() {
 
 	cdiConfigInit := func() (cdiConfig *cdiv1.CDIConfig) {
 		cdiConfig = &cdiv1.CDIConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: storagetypes.ConfigName,
-			},
+			Name: storagetypes.ConfigName,
 			Spec: cdiv1.CDIConfigSpec{
 				UploadProxyURLOverride: nil,
 			},
@@ -175,10 +171,8 @@ var _ = Describe("Memory dump Subresource api", func() {
 	createTestPVC := func(size string, blockMode bool, readOnlyMode bool) *k8sv1.PersistentVolumeClaim {
 		quantity, _ := resource.ParseQuantity(size)
 		pvc := &k8sv1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      testPVCName,
-				Namespace: metav1.NamespaceDefault,
-			},
+			Name:      testPVCName,
+			Namespace: metav1.NamespaceDefault,
 			Spec: k8sv1.PersistentVolumeClaimSpec{
 				Resources: k8sv1.VolumeResourceRequirements{
 					Requests: k8sv1.ResourceList{
@@ -199,9 +193,9 @@ var _ = Describe("Memory dump Subresource api", func() {
 
 	DescribeTable("With memory dump request", func(memDumpReq *v1.VirtualMachineMemoryDumpRequest, statusCode int, enableGate bool, vmiRunning bool, pvc *k8sv1.PersistentVolumeClaim) {
 		if enableGate {
-			enableFeatureGate(featuregate.HotplugVolumesGate)
+			enableFeatureGate(featuregate.UtilityVolumesGate)
 		} else {
-			disableDeclarativeHotplugFeatureGate()
+			disableUtilityVolumesFeatureGate()
 		}
 		request.Request.Body = newMemoryDumpBody(memDumpReq)
 
@@ -237,7 +231,7 @@ var _ = Describe("Memory dump Subresource api", func() {
 		}
 		vmiClient.EXPECT().Get(context.Background(), vm.Name, metav1.GetOptions{}).Return(vmi, nil).AnyTimes()
 		vmClient.EXPECT().PatchStatus(context.Background(), vm.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-			func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions) (interface{}, interface{}) {
+			func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions) (any, any) {
 				return patchedVM, nil
 			}).AnyTimes()
 		app.MemoryDumpVMRequestHandler(request, response)
@@ -268,7 +262,7 @@ var _ = Describe("Memory dump Subresource api", func() {
 	)
 
 	DescribeTable("With memory dump request", func(memDumpReq, prevMemDumpReq *v1.VirtualMachineMemoryDumpRequest, statusCode int) {
-		enableFeatureGate(featuregate.HotplugVolumesGate)
+		enableFeatureGate(featuregate.UtilityVolumesGate)
 		request.Request.Body = newMemoryDumpBody(memDumpReq)
 		vmi := libvmi.New(
 			libvmi.WithName(testVMIName),
@@ -294,7 +288,7 @@ var _ = Describe("Memory dump Subresource api", func() {
 		})
 		vmiClient.EXPECT().Get(context.Background(), vm.Name, metav1.GetOptions{}).Return(vmi, nil).AnyTimes()
 		vmClient.EXPECT().PatchStatus(context.Background(), vm.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-			func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions) (interface{}, interface{}) {
+			func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions) (any, any) {
 				return patchedVM, nil
 			}).AnyTimes()
 		if statusCode == http.StatusAccepted {

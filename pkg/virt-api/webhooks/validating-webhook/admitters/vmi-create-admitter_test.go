@@ -55,10 +55,8 @@ import (
 
 var _ = Describe("Validating VMICreate Admitter", func() {
 	kv := &v1.KubeVirt{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "kubevirt",
-			Namespace: "kubevirt",
-		},
+		Name:      "kubevirt",
+		Namespace: "kubevirt",
 		Spec: v1.KubeVirtSpec{
 			Configuration: v1.KubeVirtConfiguration{
 				DeveloperConfiguration: &v1.DeveloperConfiguration{},
@@ -120,8 +118,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		}
 		vmi := newBaseVmi()
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-			Name:         "containerpath",
-			VolumeSource: v1.VolumeSource{ContainerPath: &v1.ContainerPathVolumeSource{Path: "/run/secrets/test"}},
+			Name:          "containerpath",
+			ContainerPath: &v1.ContainerPathVolumeSource{Path: "/run/secrets/test"},
 		})
 		vmi.Spec.Domain.Devices.Filesystems = append(vmi.Spec.Domain.Devices.Filesystems, v1.Filesystem{
 			Name: "containerpath", Virtiofs: &v1.FilesystemVirtiofs{},
@@ -139,6 +137,95 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		Entry("rejects when disabled", false, false),
 		Entry("allows when enabled", true, true),
 	)
+
+	Context("with virtualMachineState", func() {
+		field := k8sfield.NewPath("fake")
+
+		validate := func(state *v1.VirtualMachineStateSpec) []metav1.StatusCause {
+			spec := &v1.VirtualMachineInstanceSpec{VirtualMachineState: state}
+			return validateVirtualMachineState(field, spec, config)
+		}
+
+		It("should accept an unset virtualMachineState", func() {
+			Expect(validate(nil)).To(BeEmpty())
+		})
+
+		It("should reject when the feature gate is disabled", func() {
+			causes := validate(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}})
+			Expect(causes).To(HaveLen(1))
+			Expect(causes[0].Message).To(ContainSubstring("feature gate is not enabled"))
+			Expect(causes[0].Field).To(Equal("fake.virtualMachineState"))
+		})
+
+		It("should keep admitting a VMI with virtualMachineState created by a KubeVirt controller, even with the gate disabled", func() {
+			vmi := newBaseVmi()
+			vmi.Spec.VirtualMachineState = &v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}}
+
+			ar, err := newAdmissionReviewForVMICreation(vmi)
+			Expect(err).ToNot(HaveOccurred())
+			ar.Request.UserInfo = authv1.UserInfo{Username: "system:serviceaccount:kubevirt:" + components.ControllerServiceAccountName}
+
+			resp := vmiCreateAdmitter.Admit(context.Background(), ar)
+			Expect(resp.Allowed).To(BeTrue())
+		})
+
+		It("should still reject a VMI with virtualMachineState created by a regular user, when the gate is disabled", func() {
+			vmi := newBaseVmi()
+			vmi.Spec.VirtualMachineState = &v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}}
+
+			ar, err := newAdmissionReviewForVMICreation(vmi)
+			Expect(err).ToNot(HaveOccurred())
+			ar.Request.UserInfo = authv1.UserInfo{Username: "fake-account"}
+
+			resp := vmiCreateAdmitter.Admit(context.Background(), ar)
+			Expect(resp.Allowed).To(BeFalse())
+		})
+
+		Context("with the feature gate enabled", func() {
+			BeforeEach(func() {
+				enableFeatureGates(featuregate.DeclarativeVMState)
+			})
+
+			It("should reject when neither volumeClaimTemplate nor source is set", func() {
+				causes := validate(&v1.VirtualMachineStateSpec{})
+				Expect(causes).To(HaveLen(1))
+				Expect(causes[0].Type).To(Equal(metav1.CauseTypeFieldValueRequired))
+				Expect(causes[0].Message).To(Equal("at least one of volumeClaimTemplate or source must be set"))
+			})
+
+			It("should reject a source with an empty name", func() {
+				causes := validate(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{}})
+				Expect(causes).To(HaveLen(1))
+				Expect(causes[0].Message).To(Equal("source.name must not be empty"))
+			})
+
+			It("should reject a volumeClaimTemplate with metadata.name set", func() {
+				causes := validate(&v1.VirtualMachineStateSpec{
+					VolumeClaimTemplate: &k8sv1.PersistentVolumeClaimTemplate{
+						Name: "myname",
+					},
+				})
+				Expect(causes).To(HaveLen(1))
+				Expect(causes[0].Message).To(ContainSubstring("volumeClaimTemplate.metadata.name must not be set"))
+			})
+
+			It("should reject a volumeClaimTemplate with a non-Filesystem volumeMode", func() {
+				causes := validate(&v1.VirtualMachineStateSpec{
+					VolumeClaimTemplate: &k8sv1.PersistentVolumeClaimTemplate{
+						Spec: k8sv1.PersistentVolumeClaimSpec{
+							VolumeMode: pointer.P(k8sv1.PersistentVolumeBlock),
+						},
+					},
+				})
+				Expect(causes).To(HaveLen(1))
+				Expect(causes[0].Message).To(Equal(`volumeClaimTemplate.spec.volumeMode must be "Filesystem"`))
+			})
+
+			It("should accept a valid virtualMachineState", func() {
+				Expect(validate(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}})).To(BeEmpty())
+			})
+		})
+	})
 
 	It("when spec validator pass, should allow", func() {
 		ar, err := newAdmissionReviewForVMICreation(newBaseVmi())
@@ -200,10 +287,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		const offsetSeconds = 5
 		vmi := newBaseVmi(libvmi.WithClock(
 			v1.Clock{
-				ClockOffset: v1.ClockOffset{
-					UTC: &v1.ClockOffsetUTC{
-						OffsetSeconds: pointer.P(offsetSeconds),
-					},
+				UTC: &v1.ClockOffsetUTC{
+					OffsetSeconds: pointer.P(offsetSeconds),
 				},
 			},
 		))
@@ -309,20 +394,16 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				libvmi.WithNetwork(v1.DefaultPodNetwork()),
 				withReadinessProbe(&v1.Probe{
 					InitialDelaySeconds: 2,
-					Handler: v1.Handler{
-						HTTPGet:        &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
-						TCPSocket:      &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
-						Exec:           &k8sv1.ExecAction{Command: []string{"uname", "-a"}},
-						GuestAgentPing: &v1.GuestAgentPing{},
-					},
+					HTTPGet:             &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
+					TCPSocket:           &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
+					Exec:                &k8sv1.ExecAction{Command: []string{"uname", "-a"}},
+					GuestAgentPing:      &v1.GuestAgentPing{},
 				}),
 				withLivenessProbe(&v1.Probe{
 					InitialDelaySeconds: 2,
-					Handler: v1.Handler{
-						HTTPGet:   &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
-						TCPSocket: &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
-						Exec:      &k8sv1.ExecAction{Command: []string{"uname", "-a"}},
-					},
+					HTTPGet:             &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
+					TCPSocket:           &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
+					Exec:                &k8sv1.ExecAction{Command: []string{"uname", "-a"}},
 				}),
 			)
 
@@ -339,15 +420,11 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				libvmi.WithNetwork(v1.DefaultPodNetwork()),
 				withReadinessProbe(&v1.Probe{
 					InitialDelaySeconds: 2,
-					Handler: v1.Handler{
-						TCPSocket: &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
-					},
+					TCPSocket:           &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
 				}),
 				withLivenessProbe(&v1.Probe{
 					InitialDelaySeconds: 2,
-					Handler: v1.Handler{
-						HTTPGet: &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
-					},
+					HTTPGet:             &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
 				}),
 			)
 
@@ -362,15 +439,11 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				libvmi.WithAutoAttachPodInterface(false),
 				withReadinessProbe(&v1.Probe{
 					InitialDelaySeconds: 2,
-					Handler: v1.Handler{
-						TCPSocket: &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
-					},
+					TCPSocket:           &k8sv1.TCPSocketAction{Host: "lal", Port: intstr.Parse("80")},
 				}),
 				withLivenessProbe(&v1.Probe{
 					InitialDelaySeconds: 2,
-					Handler: v1.Handler{
-						HTTPGet: &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
-					},
+					HTTPGet:             &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
 				}),
 			)
 
@@ -408,7 +481,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 	})
 
 	DescribeTable("should reject documents containing unknown or missing fields for", func(data string, validationResult string, gvr metav1.GroupVersionResource, review func(ctx context.Context, ar *admissionv1.AdmissionReview) *admissionv1.AdmissionResponse) {
-		input := map[string]interface{}{}
+		input := map[string]any{}
 		json.Unmarshal([]byte(data), &input)
 
 		ar := &admissionv1.AdmissionReview{
@@ -610,10 +683,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should accept serviceAccountName matching serviceAccount volume", func() {
 			vmi.Spec.ServiceAccountName = "my-sa"
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "sa-vol",
-				VolumeSource: v1.VolumeSource{
-					ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "my-sa"},
-				},
+				Name:           "sa-vol",
+				ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "my-sa"},
 			})
 
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
@@ -623,10 +694,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject serviceAccountName conflicting with serviceAccount volume", func() {
 			vmi.Spec.ServiceAccountName = "sa-one"
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "sa-vol",
-				VolumeSource: v1.VolumeSource{
-					ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "sa-two"},
-				},
+				Name:           "sa-vol",
+				ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "sa-two"},
 			})
 
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
@@ -649,10 +718,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{
-				DiskDevice: v1.DiskDevice{
-					CDRom: &v1.CDRomTarget{
-						Bus: v1.DiskBusSATA,
-					},
+				CDRom: &v1.CDRomTarget{
+					Bus: v1.DiskBusSATA,
 				},
 				Name: "testdisk",
 			})
@@ -666,10 +733,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{
-				DiskDevice: v1.DiskDevice{
-					CDRom: &v1.CDRomTarget{
-						Bus: v1.DiskBusSATA,
-					},
+				CDRom: &v1.CDRomTarget{
+					Bus: v1.DiskBusSATA,
 				},
 				Name: "testdisk",
 			})
@@ -717,10 +782,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 		It("should reject volume with missing disk / file system", func() {
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testvolume",
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " "},
-				},
+				Name:             "testvolume",
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " "},
 			})
 
 			causes := validateVirtualMachineInstanceSpecVolumeDisks(k8sfield.NewPath("fake"), &vmi.Spec)
@@ -738,10 +801,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource(),
-				},
+				Name:          "testdisk",
+				ContainerDisk: testutils.NewFakeContainerDiskSource(),
 			})
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(1))
@@ -751,11 +812,9 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should generate multiple causes", func() {
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{
 				Name: "testdisk",
-				DiskDevice: v1.DiskDevice{
-					Disk: &v1.DiskTarget{},
-					LUN: &v1.LunTarget{
-						Bus: v1.DiskBusSCSI,
-					},
+				Disk: &v1.DiskTarget{},
+				LUN: &v1.LunTarget{
+					Bus: v1.DiskBusSCSI,
 				},
 			})
 
@@ -970,7 +1029,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 		It("should reject greater hugepages.size than guest memory", func() {
 			vmi.Spec.Domain.Memory = &v1.Memory{
-				Guest:     pointer.P(resource.MustParse("64Mi")),
+				Guest:     new(resource.MustParse("64Mi")),
 				Hugepages: &v1.Hugepages{},
 			}
 			vmi.Spec.Domain.Memory.Hugepages.PageSize = "1Gi"
@@ -1123,9 +1182,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			func(volume *v1.Volume, expectedErrors int) {
 				vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{
 					Name: "testdisk",
-					DiskDevice: v1.DiskDevice{
-						LUN: &v1.LunTarget{},
-					},
+					LUN:  &v1.LunTarget{},
 				})
 				vmi.Spec.Volumes = append(vmi.Spec.Volumes, *volume)
 
@@ -1134,25 +1191,19 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			},
 			Entry("and reject non PVC sources",
 				&v1.Volume{
-					Name: "testdisk",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: testutils.NewFakeContainerDiskSource(),
-					},
+					Name:          "testdisk",
+					ContainerDisk: testutils.NewFakeContainerDiskSource(),
 				}, 1),
 			Entry("and accept PVC sources",
 				&v1.Volume{
-					Name: "testdisk",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{},
-					},
+					Name:                  "testdisk",
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{},
 				}, 0),
 			Entry("and accept DataVolume sources",
 				&v1.Volume{
 					Name: "testdisk",
-					VolumeSource: v1.VolumeSource{
-						DataVolume: &v1.DataVolumeSource{
-							Name: "testDV",
-						},
+					DataVolume: &v1.DataVolumeSource{
+						Name: "testDV",
 					},
 				}, 0),
 		)
@@ -1160,16 +1211,16 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject disks with the same boot order", func() {
 			order := uint(1)
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, []v1.Disk{
-				{Name: "testvolume1", BootOrder: &order, DiskDevice: v1.DiskDevice{
-					Disk: &v1.DiskTarget{}}},
-				{Name: "testvolume2", BootOrder: &order, DiskDevice: v1.DiskDevice{
-					Disk: &v1.DiskTarget{}}}}...)
+				{Name: "testvolume1", BootOrder: &order,
+					Disk: &v1.DiskTarget{}},
+				{Name: "testvolume2", BootOrder: &order,
+					Disk: &v1.DiskTarget{}}}...)
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, []v1.Volume{
-				{Name: "testvolume1", VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource()}},
-				{Name: "testvolume2", VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource()}}}...)
+				{Name: "testvolume1",
+					ContainerDisk: testutils.NewFakeContainerDiskSource()},
+				{Name: "testvolume2",
+					ContainerDisk: testutils.NewFakeContainerDiskSource()}}...)
 
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(1))
@@ -1262,7 +1313,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 		It("should allow BlockMultiQueue with CPU settings", func() {
 			vmi := api.NewMinimalVMI("testvm")
-			vmi.Spec.Domain.Devices.BlockMultiQueue = pointer.P(true)
+			vmi.Spec.Domain.Devices.BlockMultiQueue = new(true)
 			vmi.Spec.Domain.Resources.Limits = k8sv1.ResourceList{}
 			vmi.Spec.Domain.Resources.Limits[k8sv1.ResourceCPU] = resource.MustParse("5")
 
@@ -1272,7 +1323,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 		It("should ignore CPU settings for explicitly rejected BlockMultiQueue", func() {
 			vmi := api.NewMinimalVMI("testvm")
-			vmi.Spec.Domain.Devices.BlockMultiQueue = pointer.P(false)
+			vmi.Spec.Domain.Devices.BlockMultiQueue = new(false)
 
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(BeEmpty())
@@ -1301,7 +1352,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi := api.NewMinimalVMI("testvm")
 			vmi.Spec.Domain.IOThreadsPolicy = pointer.P(v1.IOThreadsPolicySupplementalPool)
 			vmi.Spec.Domain.IOThreads = &v1.DiskIOThreads{
-				SupplementalPoolThreadCount: pointer.P(uint32(0)),
+				SupplementalPoolThreadCount: new(uint32(0)),
 			}
 			vmi.Spec.Domain.CPU = &v1.CPU{
 				Cores:                 2,
@@ -1331,7 +1382,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 					DeviceName: "vendor.com/gpu_name",
 					VirtualGPUOptions: &v1.VGPUOptions{
 						Display: &v1.VGPUDisplayOptions{
-							Enabled: pointer.P(true),
+							Enabled: new(true),
 						},
 					},
 				},
@@ -1340,7 +1391,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 					DeviceName: "vendor.com/gpu_name1",
 					VirtualGPUOptions: &v1.VGPUOptions{
 						Display: &v1.VGPUDisplayOptions{
-							Enabled: pointer.P(true),
+							Enabled: new(true),
 						},
 					},
 				},
@@ -1369,14 +1420,14 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			Expect(causes[0].Field).To(Equal("fake.GPUs"))
 		},
 			Entry("two vGPUs whose ramFB is present with enabled unset",
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{}},
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{}}),
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{}},
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{}}),
 			Entry("an unset ramFB alongside an absent ramFB",
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{}},
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: nil}),
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{}},
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: nil}),
 			Entry("an unset ramFB alongside an explicitly enabled ramFB",
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{}},
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{Enabled: pointer.P(true)}}),
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{}},
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{Enabled: new(true)}}),
 			Entry("an unset display defaults to enabled so its ramFB is counted",
 				&v1.VGPUDisplayOptions{Enabled: nil, RamFB: &v1.FeatureState{}},
 				&v1.VGPUDisplayOptions{Enabled: nil, RamFB: &v1.FeatureState{}}),
@@ -1387,16 +1438,16 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			Expect(causes).To(BeEmpty())
 		},
 			Entry("a single vGPU whose ramFB is present with enabled unset",
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{}}),
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{}}),
 			Entry("two vGPUs with ramFB explicitly disabled",
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{Enabled: pointer.P(false)}},
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{Enabled: pointer.P(false)}}),
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{Enabled: new(false)}},
+				&v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{Enabled: new(false)}}),
 			Entry("a disabled display is not counted even with ramFB enabled",
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(false), RamFB: &v1.FeatureState{Enabled: pointer.P(true)}},
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(false), RamFB: &v1.FeatureState{Enabled: pointer.P(true)}}),
+				&v1.VGPUDisplayOptions{Enabled: new(false), RamFB: &v1.FeatureState{Enabled: new(true)}},
+				&v1.VGPUDisplayOptions{Enabled: new(false), RamFB: &v1.FeatureState{Enabled: new(true)}}),
 			Entry("a disabled display is not counted even with ramFB unset",
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(false), RamFB: &v1.FeatureState{}},
-				&v1.VGPUDisplayOptions{Enabled: pointer.P(false), RamFB: nil}),
+				&v1.VGPUDisplayOptions{Enabled: new(false), RamFB: &v1.FeatureState{}},
+				&v1.VGPUDisplayOptions{Enabled: new(false), RamFB: nil}),
 		)
 
 		It("should accept legacy GPU devices if PermittedHostDevices aren't set", func() {
@@ -1480,11 +1531,9 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Networks = []v1.Network{
 				{
 					Name: "dra-net",
-					NetworkSource: v1.NetworkSource{
-						ResourceClaim: &v1.ClaimRequest{
-							ClaimName:   "claim1",
-							RequestName: "vf",
-						},
+					ResourceClaim: &v1.ClaimRequest{
+						ClaimName:   "claim1",
+						RequestName: "vf",
 					},
 				},
 			}
@@ -1501,7 +1550,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				},
 			}
 			vmi.Spec.ResourceClaims = []v1.VirtualMachineInstanceResourceClaim{
-				{Name: "claim1", ResourceClaimName: pointer.P("claim1")},
+				{Name: "claim1", ResourceClaimName: new("claim1")},
 			}
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(1))
@@ -1516,11 +1565,9 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Networks = []v1.Network{
 				{
 					Name: "dra-net",
-					NetworkSource: v1.NetworkSource{
-						ResourceClaim: &v1.ClaimRequest{
-							ClaimName:   "claim1",
-							RequestName: "vf",
-						},
+					ResourceClaim: &v1.ClaimRequest{
+						ClaimName:   "claim1",
+						RequestName: "vf",
 					},
 				},
 			}
@@ -1537,7 +1584,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				},
 			}
 			vmi.Spec.ResourceClaims = []v1.VirtualMachineInstanceResourceClaim{
-				{Name: "claim1", ResourceClaimName: pointer.P("claim1")},
+				{Name: "claim1", ResourceClaimName: new("claim1")},
 			}
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(1))
@@ -1621,7 +1668,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				vmi.Spec.DNSConfig = dnsConfig
 				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 				Expect(causes).To(HaveLen(causeCount))
-				for i := 0; i < causeCount; i++ {
+				for i := range causeCount {
 					Expect(causes[i].Message).To(Equal(causeMessage[i]))
 				}
 			},
@@ -1653,7 +1700,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 					{Value: &dnsConfigTestOption},
 				},
 			}, 1, []string{"Option.Name must not be empty"}),
-			Entry("with DNSPolicy None and nil DNSConfig", k8sv1.DNSNone, interface{}(nil), 1,
+			Entry("with DNSPolicy None and nil DNSConfig", k8sv1.DNSNone, any(nil), 1,
 				[]string{fmt.Sprintf("must provide `dnsConfig` when `dnsPolicy` is %s", k8sv1.DNSNone)}),
 		)
 
@@ -1687,9 +1734,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.StartStrategy = &strategy
 			vmi.Spec.LivenessProbe = &v1.Probe{
 				InitialDelaySeconds: 2,
-				Handler: v1.Handler{
-					HTTPGet: &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
-				},
+				HTTPGet:             &k8sv1.HTTPGetAction{Host: "test", Port: intstr.Parse("80")},
 			}
 			vmi.Spec.Domain.Devices.Interfaces = []v1.Interface{*v1.DefaultBridgeNetworkInterface()}
 			vmi.Spec.Networks = []v1.Network{*v1.DefaultPodNetwork()}
@@ -1805,10 +1850,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			}
 			spec.Domain.Devices.Disks = []v1.Disk{disk}
 			volume := v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource(),
-				},
+				Name:          "testdisk",
+				ContainerDisk: testutils.NewFakeContainerDiskSource(),
 			}
 			volume.ContainerDisk.Path = "invalid"
 
@@ -1873,6 +1916,22 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			}
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(BeEmpty())
+		})
+
+		It("should reject NUMA passthrough when CPUsWithDRA feature gate is enabled", func() {
+			enableFeatureGates(featuregate.CPUsWithDRAGate)
+			vmi.Spec.Domain.Memory = &v1.Memory{Hugepages: &v1.Hugepages{PageSize: "2Mi"}}
+			vmi.Spec.Domain.CPU.Cores = 4
+			vmi.Spec.Domain.CPU.NUMA = &v1.NUMA{GuestMappingPassthrough: &v1.NUMAGuestMappingPassthrough{}}
+			vmi.Spec.Domain.Resources.Limits = k8sv1.ResourceList{
+				k8sv1.ResourceCPU: resource.MustParse("4"),
+			}
+			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+			Expect(causes).To(ContainElement(metav1.StatusCause{
+				Type:    metav1.CauseTypeFieldValueInvalid,
+				Field:   "fake.domain.cpu.numa.guestMappingPassthrough",
+				Message: "fake.domain.cpu.numa.guestMappingPassthrough is not supported when CPUsWithDRA is enabled",
+			}))
 		})
 
 		It("should reject vmi with threads > 1 for arm64 arch", func() {
@@ -2087,10 +2146,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitConfigDrive: &v1.CloudInitConfigDriveSource{UserData: " "},
-				},
+				Name:                 "testdisk",
+				CloudInitConfigDrive: &v1.CloudInitConfigDriveSource{UserData: " "},
 			})
 
 			vmi.Spec.AccessCredentials = []v1.AccessCredential{
@@ -2118,10 +2175,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " "},
-				},
+				Name:             "testdisk",
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " "},
 			})
 
 			vmi.Spec.AccessCredentials = []v1.AccessCredential{
@@ -2148,10 +2203,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				Name: "testdisk",
 			})
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitConfigDrive: &v1.CloudInitConfigDriveSource{UserData: " "},
-				},
+				Name:                 "testdisk",
+				CloudInitConfigDrive: &v1.CloudInitConfigDriveSource{UserData: " "},
 			})
 
 			vmi.Spec.AccessCredentials = []v1.AccessCredential{
@@ -2206,10 +2259,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				Name: "testdisk",
 			})
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitConfigDrive: &v1.CloudInitConfigDriveSource{UserData: " "},
-				},
+				Name:                 "testdisk",
+				CloudInitConfigDrive: &v1.CloudInitConfigDriveSource{UserData: " "},
 			})
 
 			vmi.Spec.AccessCredentials = []v1.AccessCredential{
@@ -2318,10 +2369,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			enableFeatureGates(featuregate.DownwardMetricsFeatureGate)
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testDownwardMetrics",
-				VolumeSource: v1.VolumeSource{
-					DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
-				},
+				Name:            "testDownwardMetrics",
+				DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -2330,10 +2379,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 		It("should reject downwardMetrics volumes if the feature gate is not enabled", func() {
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testDownwardMetrics",
-				VolumeSource: v1.VolumeSource{
-					DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
-				},
+				Name:            "testDownwardMetrics",
+				DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -2346,16 +2393,12 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes,
 				v1.Volume{
-					Name: "testDownwardMetrics",
-					VolumeSource: v1.VolumeSource{
-						DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
-					},
+					Name:            "testDownwardMetrics",
+					DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
 				},
 				v1.Volume{
-					Name: "testDownwardMetrics1",
-					VolumeSource: v1.VolumeSource{
-						DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
-					},
+					Name:            "testDownwardMetrics1",
+					DownwardMetrics: &v1.DownwardMetricsVolumeSource{},
 				},
 			)
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -2366,11 +2409,9 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject hostDisk volumes if the feature gate is not enabled", func() {
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 				Name: "testHostDisk",
-				VolumeSource: v1.VolumeSource{
-					HostDisk: &v1.HostDisk{
-						Type: v1.HostDiskExistsOrCreate,
-						Path: "/hostdisktest.img",
-					},
+				HostDisk: &v1.HostDisk{
+					Type: v1.HostDiskExistsOrCreate,
+					Path: "/hostdisktest.img",
 				},
 			})
 
@@ -2384,11 +2425,9 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 				Name: "testHostDisk",
-				VolumeSource: v1.VolumeSource{
-					HostDisk: &v1.HostDisk{
-						Type: v1.HostDiskExistsOrCreate,
-						Path: "/hostdisktest.img",
-					},
+				HostDisk: &v1.HostDisk{
+					Type: v1.HostDiskExistsOrCreate,
+					Path: "/hostdisktest.img",
 				},
 			})
 
@@ -2399,10 +2438,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject VMI creation with utility volumes in spec", func() {
 			vmi.Spec.UtilityVolumes = []v1.UtilityVolume{
 				{
-					Name: "test-utility-volume",
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-						ClaimName: "test-pvc",
-					},
+					Name:      "test-utility-volume",
+					ClaimName: "test-pvc",
 				},
 			}
 
@@ -2418,11 +2455,9 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi := api.NewMinimalVMI("fake-vmi")
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 				Name: "sysprep-configmap-volume",
-				VolumeSource: v1.VolumeSource{
-					Sysprep: &v1.SysprepSource{
-						ConfigMap: &k8sv1.LocalObjectReference{
-							Name: "test-config",
-						},
+				Sysprep: &v1.SysprepSource{
+					ConfigMap: &k8sv1.LocalObjectReference{
+						Name: "test-config",
 					},
 				},
 			})
@@ -2437,10 +2472,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{},
-				},
+				Name:             "testdisk",
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{},
 			})
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
 			Expect(causes).To(HaveLen(1))
@@ -2452,10 +2485,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " "},
-				},
+				Name:             "testdisk",
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " "},
 			})
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
 			Expect(causes).To(BeEmpty())
@@ -2467,10 +2498,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{NetworkData: " "},
-				},
+				Name:             "testdisk",
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{NetworkData: " "},
 			})
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
 			Expect(causes).To(BeEmpty())
@@ -2482,10 +2511,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " ", NetworkData: " "},
-				},
+				Name:             "testdisk",
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{UserData: " ", NetworkData: " "},
 			})
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
 			Expect(causes).To(BeEmpty())
@@ -2493,10 +2520,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 		It("should accept a single memoryDump volume without a matching disk", func() {
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testMemoryDump",
-				VolumeSource: v1.VolumeSource{
-					MemoryDump: testutils.NewFakeMemoryDumpSource("testMemoryDump"),
-				},
+				Name:       "testMemoryDump",
+				MemoryDump: testutils.NewFakeMemoryDumpSource("testMemoryDump"),
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -2506,16 +2531,12 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject memoryDump volumes if more than one exist", func() {
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes,
 				v1.Volume{
-					Name: "testMemoryDump",
-					VolumeSource: v1.VolumeSource{
-						MemoryDump: testutils.NewFakeMemoryDumpSource("testMemoryDump"),
-					},
+					Name:       "testMemoryDump",
+					MemoryDump: testutils.NewFakeMemoryDumpSource("testMemoryDump"),
 				},
 				v1.Volume{
-					Name: "testMemoryDump2",
-					VolumeSource: v1.VolumeSource{
-						MemoryDump: testutils.NewFakeMemoryDumpSource("testMemoryDump2"),
-					},
+					Name:       "testMemoryDump2",
+					MemoryDump: testutils.NewFakeMemoryDumpSource("testMemoryDump2"),
 				},
 			)
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -2530,10 +2551,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 				Name: "testcontainerpath",
-				VolumeSource: v1.VolumeSource{
-					ContainerPath: &v1.ContainerPathVolumeSource{
-						Path: "/var/run/secrets/test",
-					},
+				ContainerPath: &v1.ContainerPathVolumeSource{
+					Path: "/var/run/secrets/test",
 				},
 			})
 
@@ -2547,10 +2566,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 				Name: "testcontainerpath",
-				VolumeSource: v1.VolumeSource{
-					ContainerPath: &v1.ContainerPathVolumeSource{
-						Path: "/var/run/secrets/test",
-					},
+				ContainerPath: &v1.ContainerPathVolumeSource{
+					Path: "/var/run/secrets/test",
 				},
 			})
 
@@ -2563,10 +2580,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject containerPath volume without matching filesystem", func() {
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 				Name: "testcontainerpath",
-				VolumeSource: v1.VolumeSource{
-					ContainerPath: &v1.ContainerPathVolumeSource{
-						Path: "/var/run/secrets/test",
-					},
+				ContainerPath: &v1.ContainerPathVolumeSource{
+					Path: "/var/run/secrets/test",
 				},
 			})
 
@@ -2584,10 +2599,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				})
 				vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 					Name: "testcontainerpath",
-					VolumeSource: v1.VolumeSource{
-						ContainerPath: &v1.ContainerPathVolumeSource{
-							Path: path,
-						},
+					ContainerPath: &v1.ContainerPathVolumeSource{
+						Path: path,
 					},
 				})
 
@@ -2646,7 +2659,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 
 			vmi.Spec.Domain.Features = &v1.Features{
 				SMM: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			}
 			vmi.Spec.Domain.Firmware = &v1.Firmware{
@@ -2678,7 +2691,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Domain.Firmware = &v1.Firmware{
 				Bootloader: &v1.Bootloader{
 					EFI: &v1.EFI{
-						SecureBoot: pointer.P(false),
+						SecureBoot: new(false),
 					},
 				},
 			}
@@ -2687,12 +2700,93 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			Expect(causes).To(BeEmpty())
 		})
 
+		Context("ARM64 Secure Boot", func() {
+			BeforeEach(func() {
+				vmi.Spec.Architecture = "arm64"
+				vmi.Spec.Domain.Firmware = &v1.Firmware{
+					Bootloader: &v1.Bootloader{
+						EFI: &v1.EFI{
+							SecureBoot: new(true),
+						},
+					},
+				}
+			})
+
+			It("should accept ARM64 EFI with SecureBoot and without SMM when feature gate is enabled", func() {
+				enableFeatureGates(featuregate.MultiArchitecture, featuregate.ARM64SecureBoot, featuregate.FirmwareAutoSelection)
+
+				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+				Expect(causes).To(BeEmpty())
+			})
+
+			It("should reject ARM64 EFI with SecureBoot when ARM64SecureBoot feature gate is disabled", func() {
+				enableFeatureGates(featuregate.MultiArchitecture, featuregate.FirmwareAutoSelection)
+				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+				Expect(causes).To(HaveLen(1))
+				Expect(causes[0].Message).To(ContainSubstring(fmt.Sprintf("%s feature gate is not enabled", featuregate.ARM64SecureBoot)))
+			})
+
+			It("should reject ARM64 EFI with SecureBoot when FirmwareAutoSelection feature gate is disabled", func() {
+				enableFeatureGates(featuregate.MultiArchitecture, featuregate.ARM64SecureBoot)
+				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+				Expect(causes).To(HaveLen(1))
+				Expect(causes[0].Message).To(ContainSubstring(fmt.Sprintf("%s feature gate is required for ARM64 Secure Boot", featuregate.FirmwareAutoSelection)))
+			})
+
+			It("should reject ARM64 EFI with SecureBoot when both feature gates are disabled", func() {
+				enableFeatureGates(featuregate.MultiArchitecture)
+				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+				Expect(causes).To(HaveLen(2))
+				Expect(causes[0].Message).To(ContainSubstring(fmt.Sprintf("%s feature gate is not enabled", featuregate.ARM64SecureBoot)))
+				Expect(causes[1].Message).To(ContainSubstring(fmt.Sprintf("%s feature gate is required for ARM64 Secure Boot", featuregate.FirmwareAutoSelection)))
+			})
+
+			It("should accept ARM64 EFI without SecureBoot and without ARM64SecureBoot feature gate", func() {
+				enableFeatureGates(featuregate.MultiArchitecture)
+				vmi.Spec.Domain.Firmware.Bootloader.EFI.SecureBoot = new(false)
+
+				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+				Expect(causes).To(BeEmpty())
+			})
+		})
+
+		It("should still require SMM for amd64 EFI with SecureBoot", func() {
+			vmi.Spec.Architecture = "amd64"
+			vmi.Spec.Domain.Firmware = &v1.Firmware{
+				Bootloader: &v1.Bootloader{
+					EFI: &v1.EFI{
+						SecureBoot: new(true),
+					},
+				},
+			}
+
+			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+			Expect(causes).To(HaveLen(1))
+			Expect(causes[0].Message).To(ContainSubstring("SecureBoot requires SMM"))
+		})
+
+		It("should reject SecureBoot on unsupported architectures", func() {
+			enableFeatureGates(featuregate.MultiArchitecture)
+			vmi.Spec.Architecture = "riscv64"
+			vmi.Spec.Domain.Firmware = &v1.Firmware{
+				Bootloader: &v1.Bootloader{
+					EFI: &v1.EFI{
+						SecureBoot: new(true),
+					},
+				},
+			}
+
+			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
+			Expect(causes).To(HaveLen(1))
+			Expect(causes[0].Message).To(ContainSubstring("SecureBoot is not supported on architecture riscv64"))
+		})
+
 		It("should not accept BIOS and EFI together", func() {
 			vmi.Spec.Subdomain = "testsubdomain"
 
 			vmi.Spec.Domain.Features = &v1.Features{
 				SMM: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			}
 			vmi.Spec.Domain.Firmware = &v1.Firmware{
@@ -2743,7 +2837,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Domain.Firmware = &v1.Firmware{
 				Bootloader: &v1.Bootloader{
 					EFI: &v1.EFI{
-						SecureBoot: pointer.P(true),
+						SecureBoot: new(true),
 					},
 				},
 			}
@@ -2766,20 +2860,16 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				&v1.ACPI{SlicNameRef: "slic"},
 				[]v1.Volume{
 					{
-						Name: "slic",
-						VolumeSource: v1.VolumeSource{
-							Secret: &v1.SecretVolumeSource{SecretName: "secret-slic"},
-						},
+						Name:   "slic",
+						Secret: &v1.SecretVolumeSource{SecretName: "secret-slic"},
 					},
 				}, 0, ""),
 			Entry("ACPI MSDM with Volume match is ok",
 				&v1.ACPI{SlicNameRef: "msdm"},
 				[]v1.Volume{
 					{
-						Name: "msdm",
-						VolumeSource: v1.VolumeSource{
-							Secret: &v1.SecretVolumeSource{SecretName: "secret-msdm"},
-						},
+						Name:   "msdm",
+						Secret: &v1.SecretVolumeSource{SecretName: "secret-msdm"},
 					},
 				}, 0, ""),
 			Entry("ACPI SLIC without Volume match should fail",
@@ -2793,10 +2883,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				[]v1.Volume{
 					{
 						Name: "slic",
-						VolumeSource: v1.VolumeSource{
-							ConfigMap: &v1.ConfigMapVolumeSource{
-								LocalObjectReference: k8sv1.LocalObjectReference{Name: "configmap-slic"},
-							},
+						ConfigMap: &v1.ConfigMapVolumeSource{
+							Name: "configmap-slic",
 						},
 					},
 				}, 1, "Volume of unsupported type"),
@@ -2805,10 +2893,8 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				[]v1.Volume{
 					{
 						Name: "msdm",
-						VolumeSource: v1.VolumeSource{
-							ConfigMap: &v1.ConfigMapVolumeSource{
-								LocalObjectReference: k8sv1.LocalObjectReference{Name: "configmap-msdm"},
-							},
+						ConfigMap: &v1.ConfigMapVolumeSource{
+							Name: "configmap-msdm",
 						},
 					},
 				}, 1, "Volume of unsupported type"),
@@ -2883,7 +2969,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Domain.Firmware = &v1.Firmware{
 				Bootloader: &v1.Bootloader{
 					EFI: &v1.EFI{
-						SecureBoot: pointer.P(false),
+						SecureBoot: new(false),
 					},
 				},
 			}
@@ -2921,10 +3007,10 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject when SecureBoot is enabled", func() {
 			vmi.Spec.Domain.Features = &v1.Features{
 				SMM: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			}
-			vmi.Spec.Domain.Firmware.Bootloader.EFI.SecureBoot = pointer.P(true)
+			vmi.Spec.Domain.Firmware.Bootloader.EFI.SecureBoot = new(true)
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(1))
 			Expect(causes[0].Message).To(ContainSubstring("SEV does not work along with SecureBoot"))
@@ -2938,7 +3024,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Networks = []v1.Network{*v1.DefaultPodNetwork()}
 			bootOrder := uint(1)
 			vmi.Spec.Domain.Devices.Interfaces = []v1.Interface{
-				{Name: vmi.Spec.Networks[0].Name, BootOrder: &bootOrder, InterfaceBindingMethod: v1.InterfaceBindingMethod{Masquerade: &v1.InterfaceMasquerade{}}},
+				{Name: vmi.Spec.Networks[0].Name, BootOrder: &bootOrder, Masquerade: &v1.InterfaceMasquerade{}},
 			}
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(len(vmi.Spec.Domain.Devices.Interfaces)))
@@ -2987,7 +3073,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			It("should reject when persistent EFI variables are enabled", func() {
-				vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = pointer.P(true)
+				vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = new(true)
 				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 				Expect(causes).To(HaveLen(1))
 				Expect(causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
@@ -2996,7 +3082,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			It("should accept when persistent EFI variables are disabled", func() {
-				vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = pointer.P(false)
+				vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = new(false)
 				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 				Expect(causes).To(BeEmpty())
 			})
@@ -3035,7 +3121,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Domain.Firmware = &v1.Firmware{
 				Bootloader: &v1.Bootloader{
 					EFI: &v1.EFI{
-						SecureBoot: pointer.P(false),
+						SecureBoot: new(false),
 					},
 				},
 			}
@@ -3046,7 +3132,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		It("should reject when SMM is enabled", func() {
 			vmi.Spec.Domain.Features = &v1.Features{
 				SMM: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			}
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
@@ -3058,13 +3144,13 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Domain.Firmware = &v1.Firmware{
 				Bootloader: &v1.Bootloader{
 					EFI: &v1.EFI{
-						SecureBoot: pointer.P(true),
+						SecureBoot: new(true),
 					},
 				},
 			}
 			vmi.Spec.Domain.Features = &v1.Features{
 				SMM: &v1.FeatureState{
-					Enabled: pointer.P(false),
+					Enabled: new(false),
 				},
 			}
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
@@ -3116,14 +3202,14 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Networks = []v1.Network{*v1.DefaultPodNetwork()}
 			bootOrder := uint(1)
 			vmi.Spec.Domain.Devices.Interfaces = []v1.Interface{
-				{Name: vmi.Spec.Networks[0].Name, BootOrder: &bootOrder, InterfaceBindingMethod: v1.InterfaceBindingMethod{Masquerade: &v1.InterfaceMasquerade{}}},
+				{Name: vmi.Spec.Networks[0].Name, BootOrder: &bootOrder, Masquerade: &v1.InterfaceMasquerade{}},
 			}
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(len(vmi.Spec.Domain.Devices.Interfaces)))
 		})
 
 		It("should reject when persistent EFI variables are enabled", func() {
-			vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = pointer.P(true)
+			vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = new(true)
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(1))
 			Expect(causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
@@ -3132,7 +3218,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		})
 
 		It("should accept when persistent EFI variables are disabled", func() {
-			vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = pointer.P(false)
+			vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = new(false)
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(BeEmpty())
 		})
@@ -3157,7 +3243,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			})
 
 			It("should accept vmi with vsocks defined", func() {
-				vmi.Spec.Domain.Devices.AutoattachVSOCK = pointer.P(true)
+				vmi.Spec.Domain.Devices.AutoattachVSOCK = new(true)
 				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 				Expect(causes).To(BeEmpty())
 			})
@@ -3166,7 +3252,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		Context("feature gate disabled", func() {
 			It("should reject when the feature gate is disabled", func() {
 				withDisabledFeatureGates(featuregate.VSOCKGate)
-				vmi.Spec.Domain.Devices.AutoattachVSOCK = pointer.P(true)
+				vmi.Spec.Domain.Devices.AutoattachVSOCK = new(true)
 				causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 				Expect(causes).To(HaveLen(1))
 				Expect(causes[0].Message).To(ContainSubstring(fmt.Sprintf("%s feature gate is not enabled", featuregate.VSOCKGate)))
@@ -3800,26 +3886,22 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks,
 				v1.Disk{
 					Name: "testdisk",
-					DiskDevice: v1.DiskDevice{
-						LUN: &v1.LunTarget{
-							Bus:         v1.DiskBusSCSI,
-							Reservation: true,
-						},
+					LUN: &v1.LunTarget{
+						Bus:         v1.DiskBusSCSI,
+						Reservation: true,
 					},
 				},
 			)
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					PersistentVolumeClaim: testutils.NewFakePersistentVolumeSource(),
-				},
+				Name:                  "testdisk",
+				PersistentVolumeClaim: testutils.NewFakePersistentVolumeSource(),
 			})
 		}
 
 		enablePersistentReservation := func() {
 			kvConfig := kv.DeepCopy()
 			kvConfig.Spec.Configuration.PersistentReservationConfiguration = &v1.PersistentReservationConfiguration{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			}
 			testutils.UpdateFakeKubeVirtClusterConfig(kvStore, kvConfig)
 		}
@@ -3944,17 +4026,13 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				}
 			},
 			Entry("I6300ESB is accepted", &v1.Watchdog{
-				Name: "w1",
-				WatchdogDevice: v1.WatchdogDevice{
-					I6300ESB: &v1.I6300ESBWatchdog{Action: v1.WatchdogActionPoweroff},
-				},
+				Name:     "w1",
+				I6300ESB: &v1.I6300ESBWatchdog{Action: v1.WatchdogActionPoweroff},
 			}, "", false),
 
 			Entry("Diag288 is rejected", &v1.Watchdog{
-				Name: "w2",
-				WatchdogDevice: v1.WatchdogDevice{
-					Diag288: &v1.Diag288Watchdog{Action: v1.WatchdogActionPoweroff},
-				},
+				Name:    "w2",
+				Diag288: &v1.Diag288Watchdog{Action: v1.WatchdogActionPoweroff},
 			}, "amd64 only supports I6300ESB watchdog device", true),
 
 			Entry("no watchdog configured", nil, "", false),
@@ -3974,17 +4052,13 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				}
 			},
 			Entry("Diag288 is accepted", &v1.Watchdog{
-				Name: "w3",
-				WatchdogDevice: v1.WatchdogDevice{
-					Diag288: &v1.Diag288Watchdog{Action: v1.WatchdogActionPoweroff},
-				},
+				Name:    "w3",
+				Diag288: &v1.Diag288Watchdog{Action: v1.WatchdogActionPoweroff},
 			}, "", false),
 
 			Entry("I6300ESB is rejected", &v1.Watchdog{
-				Name: "w4",
-				WatchdogDevice: v1.WatchdogDevice{
-					I6300ESB: &v1.I6300ESBWatchdog{Action: v1.WatchdogActionPoweroff},
-				},
+				Name:     "w4",
+				I6300ESB: &v1.I6300ESBWatchdog{Action: v1.WatchdogActionPoweroff},
 			}, "s390x only supports Diag288 watchdog device", true),
 
 			Entry("no watchdog configured", nil, "", false),
@@ -4004,17 +4078,13 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				}
 			},
 			Entry("I6300ESB is rejected", &v1.Watchdog{
-				Name: "w5",
-				WatchdogDevice: v1.WatchdogDevice{
-					I6300ESB: &v1.I6300ESBWatchdog{Action: v1.WatchdogActionPoweroff},
-				},
+				Name:     "w5",
+				I6300ESB: &v1.I6300ESBWatchdog{Action: v1.WatchdogActionPoweroff},
 			}, "Arm64 not support Watchdog device", true),
 
 			Entry("Diag288 is rejected", &v1.Watchdog{
-				Name: "w6",
-				WatchdogDevice: v1.WatchdogDevice{
-					Diag288: &v1.Diag288Watchdog{Action: v1.WatchdogActionPoweroff},
-				},
+				Name:    "w6",
+				Diag288: &v1.Diag288Watchdog{Action: v1.WatchdogActionPoweroff},
 			}, "Arm64 not support Watchdog device", true),
 
 			Entry("no watchdog configured", nil, "", false),
@@ -4033,7 +4103,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		})
 
 		It("should reject when autoattachGraphicsDevice is set to false", func() {
-			vmi.Spec.Domain.Devices.AutoattachGraphicsDevice = pointer.P(false)
+			vmi.Spec.Domain.Devices.AutoattachGraphicsDevice = new(false)
 			causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), &vmi.Spec, config)
 			Expect(causes).To(HaveLen(1))
 			Expect(causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
@@ -4158,7 +4228,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 				libvmi.WithResourceMemory("128M"),
 				libvmi.WithResourceClaim(v1.VirtualMachineInstanceResourceClaim{
 					Name:              "my-gpu-claim",
-					ResourceClaimName: pointer.P("my-gpu-claim"),
+					ResourceClaimName: new("my-gpu-claim"),
 				}),
 			)
 			vmi.Spec.Domain.Devices.GPUs = []v1.GPU{
@@ -4200,7 +4270,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.ResourceClaims = []v1.VirtualMachineInstanceResourceClaim{
 				{
 					Name:              "my-gpu-claim",
-					ResourceClaimName: pointer.P("my-gpu-claim"),
+					ResourceClaimName: new("my-gpu-claim"),
 				},
 			}
 
@@ -4253,7 +4323,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 			vmi.Spec.ResourceClaims = []v1.VirtualMachineInstanceResourceClaim{
 				{
 					Name:              "my-gpu-claim",
-					ResourceClaimName: pointer.P("my-gpu-claim"),
+					ResourceClaimName: new("my-gpu-claim"),
 				},
 			}
 
@@ -4304,7 +4374,7 @@ var _ = Describe("Validating VMICreate Admitter", func() {
 		})
 		DescribeTable("should accept valid values", func(value v1.EmulationPolicy) {
 			enableFeatureGates(featuregate.CrossArchitectureVirtualization)
-			vmi.Spec.EmulationPolicy = pointer.P(value)
+			vmi.Spec.EmulationPolicy = new(value)
 
 			ar, err := newAdmissionReviewForVMICreation(vmi)
 			Expect(err).ToNot(HaveOccurred())
@@ -4335,13 +4405,11 @@ var _ = Describe("additional tests", func() {
 	It("should work when boot order is given to interfaces", func() {
 		spec := &v1.VirtualMachineInstanceSpec{}
 		net := v1.Network{
-			NetworkSource: v1.NetworkSource{
-				Pod: &v1.PodNetwork{},
-			},
+			Pod:  &v1.PodNetwork{},
 			Name: "testnet",
 		}
 		order := uint(1)
-		iface := v1.Interface{Name: net.Name, BootOrder: &order, InterfaceBindingMethod: v1.InterfaceBindingMethod{Masquerade: &v1.InterfaceMasquerade{}}}
+		iface := v1.Interface{Name: net.Name, BootOrder: &order, Masquerade: &v1.InterfaceMasquerade{}}
 		spec.Networks = []v1.Network{net}
 		spec.Domain.Devices.Interfaces = []v1.Interface{iface}
 		causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), spec, config)
@@ -4351,13 +4419,11 @@ var _ = Describe("additional tests", func() {
 	It("should fail when invalid boot order is given to interface", func() {
 		spec := &v1.VirtualMachineInstanceSpec{}
 		net := v1.Network{
-			NetworkSource: v1.NetworkSource{
-				Pod: &v1.PodNetwork{},
-			},
+			Pod:  &v1.PodNetwork{},
 			Name: "testnet",
 		}
 		order := uint(0)
-		iface := v1.Interface{Name: net.Name, BootOrder: &order, InterfaceBindingMethod: v1.InterfaceBindingMethod{Masquerade: &v1.InterfaceMasquerade{}}}
+		iface := v1.Interface{Name: net.Name, BootOrder: &order, Masquerade: &v1.InterfaceMasquerade{}}
 		spec.Networks = []v1.Network{net}
 		spec.Domain.Devices.Interfaces = []v1.Interface{iface}
 		causes := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("fake"), spec, config)
@@ -4368,13 +4434,11 @@ var _ = Describe("additional tests", func() {
 	It("should work when different boot orders are given to devices", func() {
 		spec := &v1.VirtualMachineInstanceSpec{}
 		net := v1.Network{
-			NetworkSource: v1.NetworkSource{
-				Pod: &v1.PodNetwork{},
-			},
+			Pod:  &v1.PodNetwork{},
 			Name: "testnet",
 		}
 		order1 := uint(7)
-		iface := v1.Interface{Name: net.Name, BootOrder: &order1, InterfaceBindingMethod: v1.InterfaceBindingMethod{Masquerade: &v1.InterfaceMasquerade{}}}
+		iface := v1.Interface{Name: net.Name, BootOrder: &order1, Masquerade: &v1.InterfaceMasquerade{}}
 		spec.Networks = []v1.Network{net}
 		spec.Domain.Devices.Interfaces = []v1.Interface{iface}
 		order2 := uint(77)
@@ -4382,16 +4446,12 @@ var _ = Describe("additional tests", func() {
 			Name:      "testdisk",
 			BootOrder: &order2,
 			Serial:    "SN-1_a",
-			DiskDevice: v1.DiskDevice{
-				Disk: &v1.DiskTarget{},
-			},
+			Disk:      &v1.DiskTarget{},
 		}
 		spec.Domain.Devices.Disks = []v1.Disk{disk}
 		volume := v1.Volume{
-			Name: "testdisk",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: testutils.NewFakeContainerDiskSource(),
-			},
+			Name:          "testdisk",
+			ContainerDisk: testutils.NewFakeContainerDiskSource(),
 		}
 
 		spec.Volumes = []v1.Volume{volume}
@@ -4403,29 +4463,23 @@ var _ = Describe("additional tests", func() {
 	It("should fail when same boot order is given to more than one device", func() {
 		spec := &v1.VirtualMachineInstanceSpec{}
 		net := v1.Network{
-			NetworkSource: v1.NetworkSource{
-				Pod: &v1.PodNetwork{},
-			},
+			Pod:  &v1.PodNetwork{},
 			Name: "testnet",
 		}
 		order := uint(7)
-		iface := v1.Interface{Name: net.Name, BootOrder: &order, InterfaceBindingMethod: v1.InterfaceBindingMethod{Masquerade: &v1.InterfaceMasquerade{}}}
+		iface := v1.Interface{Name: net.Name, BootOrder: &order, Masquerade: &v1.InterfaceMasquerade{}}
 		spec.Networks = []v1.Network{net}
 		spec.Domain.Devices.Interfaces = []v1.Interface{iface}
 		disk := v1.Disk{
 			Name:      "testdisk",
 			BootOrder: &order,
 			Serial:    "SN-1_a",
-			DiskDevice: v1.DiskDevice{
-				Disk: &v1.DiskTarget{},
-			},
+			Disk:      &v1.DiskTarget{},
 		}
 		spec.Domain.Devices.Disks = []v1.Disk{disk}
 		volume := v1.Volume{
-			Name: "testdisk",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: testutils.NewFakeContainerDiskSource(),
-			},
+			Name:          "testdisk",
+			ContainerDisk: testutils.NewFakeContainerDiskSource(),
 		}
 		spec.Volumes = []v1.Volume{volume}
 
@@ -4467,13 +4521,13 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				Relaxed: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				Runtime: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				Reset: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -4487,7 +4541,7 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				EVMCS: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -4513,7 +4567,7 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				EVMCS: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -4529,10 +4583,10 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				EVMCS: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				VAPIC: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -4556,10 +4610,10 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				EVMCS: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				VAPIC: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -4583,10 +4637,10 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				EVMCS: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				VAPIC: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -4600,13 +4654,13 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				Relaxed: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				SyNIC: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				SyNICTimer: &v1.SyNICTimer{
-					FeatureState: v1.FeatureState{Enabled: pointer.P(true)},
+					Enabled: new(true),
 				},
 			},
 		}
@@ -4620,16 +4674,16 @@ var _ = Describe("additional tests", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				Relaxed: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				VPIndex: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				SyNIC: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				SyNICTimer: &v1.SyNICTimer{
-					FeatureState: v1.FeatureState{Enabled: pointer.P(true)},
+					Enabled: new(true),
 				},
 			},
 		}

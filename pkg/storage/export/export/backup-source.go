@@ -33,7 +33,7 @@ import (
 	exportv1 "kubevirt.io/api/export/v1"
 	"kubevirt.io/client-go/log"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	virtv1 "kubevirt.io/api/core/v1"
 
 	"kubevirt.io/kubevirt/pkg/apimachinery"
@@ -125,13 +125,12 @@ func (s *VMBackupSource) ConfigurePod(pod *corev1.Pod) {
 		}, corev1.EnvVar{
 			Name:  fmt.Sprintf("BACKUP%d_MAP_URI", index),
 			Value: backupMapURI(volume.VolumeName),
+		}, corev1.EnvVar{
+			Name:  fmt.Sprintf("BACKUP%d_TYPE", index),
+			Value: string(volume.Type),
 		})
 	}
 	if s.vmBackup.Status != nil {
-		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{
-			Name:  "BACKUP_TYPE",
-			Value: string(s.vmBackup.Status.Type),
-		})
 		if s.vmBackup.Status.CheckpointName != nil {
 			pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{
 				Name:  "BACKUP_CHECKPOINT",
@@ -247,6 +246,14 @@ func (s *VMBackupSource) UpdateStatus(vmExport *exportv1.VirtualMachineExport, p
 	return requeue, nil
 }
 
+func (s *VMBackupSource) ManifestData() (key string, data []byte, extra map[string]string, err error) {
+	return "", nil, nil, nil
+}
+
+func (s *VMBackupSource) SupportsOCI() bool {
+	return false
+}
+
 func (ctrl *VMExportController) handleVMBackup(obj any) {
 	if unknown, ok := obj.(cache.DeletedFinalStateUnknown); ok && unknown.Obj != nil {
 		obj = unknown.Obj
@@ -306,6 +313,26 @@ func (ctrl *VMExportController) getBackupTracker(namespace, name string) (*backu
 		return nil, exists, err
 	}
 	return obj.(*backupv1.VirtualMachineBackupTracker).DeepCopy(), true, nil
+}
+
+// latestTrackerCheckpointsForVM returns the latest checkpoint of every tracker on
+// this VM, not just the one this backup is using, since a VM can have more than one.
+func (ctrl *VMExportController) latestTrackerCheckpointsForVM(namespace, vmName string) ([]string, error) {
+	objs, err := ctrl.VMBackupTrackerInformer.GetIndexer().ByIndex("vmi", controller.NamespacedKey(namespace, vmName))
+	if err != nil {
+		return nil, fmt.Errorf("error listing backup trackers for VM %s/%s: %w", namespace, vmName, err)
+	}
+	var checkpoints []string
+	for _, obj := range objs {
+		tracker, ok := obj.(*backupv1.VirtualMachineBackupTracker)
+		if !ok {
+			continue
+		}
+		if tracker.Status != nil && tracker.Status.LatestCheckpoint != nil && tracker.Status.LatestCheckpoint.Name != "" {
+			checkpoints = append(checkpoints, tracker.Status.LatestCheckpoint.Name)
+		}
+	}
+	return checkpoints, nil
 }
 
 // getBackupSourceVMI resolves the VMI of the backup's source, handling both

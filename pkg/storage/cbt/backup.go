@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -36,7 +37,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 	exportv1 "kubevirt.io/api/export/v1"
 	"kubevirt.io/client-go/kubecli"
@@ -47,6 +48,7 @@ import (
 	"kubevirt.io/kubevirt/pkg/pointer"
 	hotplugdisk "kubevirt.io/kubevirt/pkg/storage/hotplug-disk"
 	migrations "kubevirt.io/kubevirt/pkg/util/migrations"
+	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
 )
 
 const (
@@ -55,29 +57,33 @@ const (
 	backupCompletedWithWarningEvent = "VirtualMachineBackupCompletedWithWarning"
 	backupFailedEvent               = "VirtualMachineBackupFailed"
 
-	backupInProgress                     = "Backup is in progress"
-	backupPreparingVMExport              = "Backup export is being initialized"
-	backupExportReady                    = "Backup export is ready to pull"
-	backupAborting                       = "Backup is aborting"
-	backupCompleted                      = "Successfully completed VirtualMachineBackup"
-	backupFailed                         = "Backup has failed: %s"
-	backupCompletedWithWarningMsg        = "Completed VirtualMachineBackup, warning: %s"
-	vmNotFoundMsg                        = "VM %s/%s doesnt exist"
-	vmNotRunningMsg                      = "vm %s is not running, cannot do backup"
-	vmNoVolumesToBackupMsg               = "vm %s has no volumes to backup"
-	vmNoChangedBlockTrackingMsg          = "vm %s has no ChangedBlockTracking, cannot start backup"
-	backupTrackerNotFoundMsg             = "BackupTracker %s does not exist"
-	trackerDeletingMsg                   = "tracker %s is being deleted"
-	trackerCheckpointRedefinitionPending = "Waiting for checkpoint redefinition on tracker %s"
-	invalidBackupModeMsg                 = "invalid backup mode: %s"
-	vmMigrationInProgressMsg             = "vm %s is currently migrating, waiting for migration to complete before starting backup"
+	backupInProgress              = "Backup is in progress"
+	backupPreparingVMExport       = "Backup export is being initialized"
+	backupExportReady             = "Backup export is ready to pull"
+	backupAborting                = "Backup is aborting"
+	backupCompleted               = "Successfully completed VirtualMachineBackup"
+	backupFailed                  = "Backup has failed: %s"
+	backupCompletedWithWarningMsg = "Completed VirtualMachineBackup, warning: %s"
+	vmNotFoundMsg                 = "VM %s/%s doesnt exist"
+	vmNotRunningMsg               = "vm %s is not running, cannot do backup"
+	vmHeldForOfflineBackupMsg     = "vm %s is held for an offline backup"
+	vmNoVolumesToBackupMsg        = "vm %s has no volumes to backup"
+	vmNoChangedBlockTrackingMsg   = "vm %s has no ChangedBlockTracking, cannot start backup"
+	backupTrackerNotFoundMsg      = "BackupTracker %s does not exist"
+	trackerDeletingMsg            = "tracker %s is being deleted"
+	invalidBackupModeMsg          = "invalid backup mode: %s"
+	vmMigrationInProgressMsg      = "vm %s is currently migrating, waiting for migration to complete before starting backup"
 )
 
 var (
 	errSourceNameEmpty = errors.New("source name is empty")
 	errCleanupPending  = errors.New("cleanup pending")
 	errActiveBackups   = errors.New("active backups pending")
+	errOfflineWaiting  = errors.New("waiting on another offline operation")
 )
+
+// retry every 1s instead of backing off, errCleanupPending is not a failure
+const cleanupPendingRequeueInterval = time.Second
 
 type VMBackupController struct {
 	client                kubecli.KubevirtClient
@@ -87,10 +93,12 @@ type VMBackupController struct {
 	vmiStore              cache.Store
 	pvcStore              cache.Store
 	vmExportStore         cache.Store
+	podIndexer            cache.Indexer
 	recorder              record.EventRecorder
 	backupQueue           workqueue.TypedRateLimitingInterface[string]
 	trackerQueue          workqueue.TypedRateLimitingInterface[string]
 	hasSynced             func() bool
+	clusterConfig         *virtconfig.ClusterConfig
 }
 
 func NewVMBackupController(client kubecli.KubevirtClient,
@@ -100,7 +108,9 @@ func NewVMBackupController(client kubecli.KubevirtClient,
 	vmiInformer cache.SharedIndexInformer,
 	pvcInformer cache.SharedIndexInformer,
 	vmExportInformer cache.SharedIndexInformer,
+	podInformer cache.SharedIndexInformer,
 	recorder record.EventRecorder,
+	clusterConfig *virtconfig.ClusterConfig,
 ) (*VMBackupController, error) {
 	c := &VMBackupController{
 		backupQueue: workqueue.NewTypedRateLimitingQueueWithConfig(
@@ -117,12 +127,14 @@ func NewVMBackupController(client kubecli.KubevirtClient,
 		vmiStore:              vmiInformer.GetStore(),
 		pvcStore:              pvcInformer.GetStore(),
 		vmExportStore:         vmExportInformer.GetStore(),
+		podIndexer:            podInformer.GetIndexer(),
 		recorder:              recorder,
 		client:                client,
+		clusterConfig:         clusterConfig,
 	}
 
 	c.hasSynced = func() bool {
-		return backupInformer.HasSynced() && backupTrackerInformer.HasSynced() && vmInformer.HasSynced() && vmiInformer.HasSynced() && pvcInformer.HasSynced() && vmExportInformer.HasSynced()
+		return backupInformer.HasSynced() && backupTrackerInformer.HasSynced() && vmInformer.HasSynced() && vmiInformer.HasSynced() && pvcInformer.HasSynced() && vmExportInformer.HasSynced() && podInformer.HasSynced()
 	}
 
 	_, err := backupInformer.AddEventHandler(
@@ -226,34 +238,30 @@ func (ctrl *VMBackupController) handleDeleteVMI(obj interface{}) {
 
 func (ctrl *VMBackupController) enqueueBackupsOfVMI(vmi *v1.VirtualMachineInstance) {
 	key := types.NamespacedName{Namespace: vmi.Namespace, Name: vmi.Name}.String()
+	for _, backupKey := range backupKeysOfVM(ctrl.backupInformer.GetIndexer(), ctrl.backupTrackerInformer.GetIndexer(), key) {
+		ctrl.backupQueue.Add(backupKey)
+	}
+}
 
-	// Find backups directly referencing this VMI
-	keys, err := ctrl.backupInformer.GetIndexer().IndexKeys("vmi", key)
+// backupKeysOfVM returns the backups referencing the VM directly or through a BackupTracker.
+func backupKeysOfVM(backupIndexer, trackerIndexer cache.Indexer, vmKey string) []string {
+	keys, err := backupIndexer.IndexKeys("vmi", vmKey)
 	if err != nil {
-		return
+		return nil
 	}
 
-	for _, key := range keys {
-		ctrl.backupQueue.Add(key)
-	}
-
-	// Find backups referencing this VMI via BackupTracker
-	// First find all trackers that reference this VMI
-	trackerKeys, err := ctrl.backupTrackerInformer.GetIndexer().IndexKeys("vmi", key)
+	trackerKeys, err := trackerIndexer.IndexKeys("vmi", vmKey)
 	if err != nil {
-		return
+		return keys
 	}
-
-	// For each tracker, find all backups that reference it
 	for _, trackerKey := range trackerKeys {
-		backupKeys, err := ctrl.backupInformer.GetIndexer().IndexKeys("backupTracker", trackerKey)
+		backupKeys, err := backupIndexer.IndexKeys("backupTracker", trackerKey)
 		if err != nil {
 			continue
 		}
-		for _, backupKey := range backupKeys {
-			ctrl.backupQueue.Add(backupKey)
-		}
+		keys = append(keys, backupKeys...)
 	}
+	return keys
 }
 
 func (ctrl *VMBackupController) handleBackupTracker(obj interface{}) {
@@ -270,9 +278,6 @@ func (ctrl *VMBackupController) handleBackupTracker(obj interface{}) {
 
 	if isTrackerDeleting(tracker) && controller.HasFinalizer(tracker, backupv1.VirtualMachineBackupTrackerFinalizer) {
 		log.Log.V(3).Infof("enqueued tracker %q for deletion cleanup", key)
-		ctrl.trackerQueue.Add(key)
-	} else if trackerNeedsCheckpointRedefinition(tracker) {
-		log.Log.V(3).Infof("enqueued tracker %q for checkpoint redefinition", key)
 		ctrl.trackerQueue.Add(key)
 	}
 
@@ -334,13 +339,14 @@ func (ctrl *VMBackupController) handleUpdateVMExport(oldObj, newObj interface{})
 
 func getOwnerVMBackupKey(obj metav1.Object) string {
 	ownerRef := metav1.GetControllerOf(obj)
-	var key string
-	if ownerRef != nil {
-		if ownerRef.Kind == backupv1.VirtualMachineBackupGroupVersionKind.Kind && ownerRef.APIVersion == backupv1.VirtualMachineBackupGroupVersionKind.GroupVersion().String() {
-			key = types.NamespacedName{Namespace: obj.GetNamespace(), Name: ownerRef.Name}.String()
-		}
+	if ownerRef == nil || ownerRef.Kind != backupv1.VirtualMachineBackupGroupVersionKind.Kind {
+		return ""
 	}
-	return key
+	gv, err := schema.ParseGroupVersion(ownerRef.APIVersion)
+	if err != nil || gv.Group != backupv1.VirtualMachineBackupGroupVersionKind.Group {
+		return ""
+	}
+	return types.NamespacedName{Namespace: obj.GetNamespace(), Name: ownerRef.Name}.String()
 }
 
 func (ctrl *VMBackupController) Run(threadiness int, stopCh <-chan struct{}) error {
@@ -382,12 +388,13 @@ func (ctrl *VMBackupController) Execute() bool {
 
 	err := ctrl.execute(key)
 	if err != nil {
-		if errors.Is(err, errCleanupPending) {
+		if errors.Is(err, errCleanupPending) || errors.Is(err, errOfflineWaiting) {
 			log.Log.V(4).Infof("reenqueuing VirtualMachineBackup %v: %v", key, err)
+			ctrl.backupQueue.AddAfter(key, cleanupPendingRequeueInterval)
 		} else {
 			log.Log.Reason(err).Infof("reenqueuing VirtualMachineBackup %v", key)
+			ctrl.backupQueue.AddRateLimited(key)
 		}
-		ctrl.backupQueue.AddRateLimited(key)
 	} else {
 		log.Log.V(4).Infof("processed VirtualMachineBackup %v", key)
 		ctrl.backupQueue.Forget(key)
@@ -443,6 +450,9 @@ func (ctrl *VMBackupController) sync(backup *backupv1.VirtualMachineBackup) erro
 	backupDeleting := isBackupDeleting(backup)
 
 	if IsBackupTerminal(backup) {
+		if err := ctrl.releaseSourceVM(backup); err != nil {
+			return err
+		}
 		if !backupDeleting {
 			log.Log.Object(backup).V(4).Info("Backup is already done, skipping reconciliation")
 			return nil
@@ -470,7 +480,14 @@ func (ctrl *VMBackupController) sync(backup *backupv1.VirtualMachineBackup) erro
 		return err
 	}
 
+	if vm, held, err := ctrl.heldSourceVM(backup, sourceName); err != nil {
+		return err
+	} else if held {
+		return ctrl.reconcileOffline(backup, vm, backupTracker, backupDeleting)
+	}
+
 	backupStatus := getBackupStatus(vmi)
+
 	switch {
 	case backupStatus != nil && backupStatus.Completed:
 		return ctrl.reconcileCompleted(backup, vmi, backupTracker, backupStatus)
@@ -485,7 +502,7 @@ func getBackupStatus(vmi *v1.VirtualMachineInstance) *v1.VirtualMachineInstanceB
 	if vmi == nil || vmi.Status.ChangedBlockTracking == nil || vmi.Status.ChangedBlockTracking.BackupStatus == nil {
 		return nil
 	}
-	return vmi.Status.ChangedBlockTracking.BackupStatus
+	return vmi.Status.ChangedBlockTracking.BackupStatus.DeepCopy()
 }
 
 func (ctrl *VMBackupController) reconcileStart(backup *backupv1.VirtualMachineBackup, vmi *v1.VirtualMachineInstance, vmiExists bool, backupTracker *backupv1.VirtualMachineBackupTracker, backupDeleting bool, sourceName string) error {
@@ -505,7 +522,7 @@ func (ctrl *VMBackupController) reconcileStart(backup *backupv1.VirtualMachineBa
 		return nil
 	}
 
-	if backup.Status.Type != "" {
+	if backup.Status.StartTimestamp != nil {
 		if !vmiExists {
 			if isPullMode(backup) {
 				if err := ctrl.cleanupBackupExport(backup); err != nil {
@@ -527,10 +544,14 @@ func (ctrl *VMBackupController) reconcileStart(backup *backupv1.VirtualMachineBa
 		return nil
 	}
 
-	if reason, err := ctrl.checkPrerequisites(backup, vmi, vmiExists, backupTracker, sourceName); err != nil {
-		return err
-	} else if reason != "" {
+	reason, err := ctrl.checkPrerequisites(backup, vmi, vmiExists, backupTracker, sourceName)
+	if reason != "" {
 		setInitializing(backup, reason)
+	}
+	if err != nil {
+		return err
+	}
+	if reason != "" {
 		return nil
 	}
 
@@ -546,16 +567,36 @@ func (ctrl *VMBackupController) checkPrerequisites(backup *backupv1.VirtualMachi
 		return fmt.Sprintf(vmNotFoundMsg, backup.Namespace, sourceName), nil
 	}
 	if !vmiExists {
-		return fmt.Sprintf(vmNotRunningMsg, sourceName), nil
+		if !ctrl.clusterConfig.OfflineIncrementalBackupEnabled() {
+			return fmt.Sprintf(vmNotRunningMsg, sourceName), nil
+		}
+		// Add the finalizers before stamping the hold: the backup so a backup deleted in this window
+		// still has an object left to release the VM, and the tracker so it can't be garbage-collected
+		// while it holds the VM, which would otherwise leave the VM held with no way to resolve it.
+		if err := ctrl.addBackupFinalizer(backup); err != nil {
+			return "", err
+		}
+		if backupTracker != nil {
+			if err := ctrl.addTrackerFinalizer(backupTracker); err != nil {
+				return "", err
+			}
+		}
+		held, err := ctrl.holdSourceVM(backup, sourceName)
+		if err != nil {
+			return "", err
+		}
+		if held {
+			return fmt.Sprintf(vmHeldForOfflineBackupMsg, sourceName), nil
+		}
+		// The VM is held by another operation (backup, snapshot or restore) or set to start. No VM
+		// event handler re-drives this backup, so poll until the VM is free to hold.
+		return fmt.Sprintf(vmNotRunningMsg, sourceName), errOfflineWaiting
 	}
 	if reason := ctrl.verifyVMIEligibleForBackup(vmi); reason != "" {
 		return reason, nil
 	}
 	if isTrackerDeleting(backupTracker) {
 		return fmt.Sprintf(trackerDeletingMsg, backupTracker.Name), nil
-	}
-	if trackerNeedsCheckpointRedefinition(backupTracker) {
-		return fmt.Sprintf(trackerCheckpointRedefinitionPending, backupTracker.Name), nil
 	}
 	if migrations.IsMigrating(vmi) {
 		return fmt.Sprintf(vmMigrationInProgressMsg, vmi.Name), nil
@@ -577,11 +618,10 @@ func (ctrl *VMBackupController) reconcileActive(backup *backupv1.VirtualMachineB
 	}
 
 	if backupDeleting {
-		if err := ctrl.handleAbort(backup, vmi); err != nil {
-			return err
-		}
-		ctrl.setAborting(backup, backupAborting)
-	} else if isPullMode(backup) {
+		return ctrl.abort(backup, vmi)
+	}
+
+	if isPullMode(backup) {
 		if err := ctrl.handlePullMode(backup, vmi); err != nil {
 			return err
 		}
@@ -600,6 +640,9 @@ func (ctrl *VMBackupController) reconcileActive(backup *backupv1.VirtualMachineB
 }
 
 func (ctrl *VMBackupController) reconcileCompleted(backup *backupv1.VirtualMachineBackup, vmi *v1.VirtualMachineInstance, backupTracker *backupv1.VirtualMachineBackupTracker, backupStatus *v1.VirtualMachineInstanceBackupStatus) error {
+	if isPullMode(backup) {
+		setPullCompletionStatus(backup, backupStatus)
+	}
 	if backupTracker != nil && backupStatus.CheckpointName != nil && !backupStatus.Failed {
 		if err := ctrl.updateBackupTracker(backup.Namespace, backupTracker, backupStatus); err != nil {
 			log.Log.Object(backup).Reason(err).Error("Failed to update BackupTracker")
@@ -618,7 +661,9 @@ func (ctrl *VMBackupController) reconcileCompleted(backup *backupv1.VirtualMachi
 
 	ctrl.resolveCompletion(backup, backupStatus)
 
-	if backupTracker != nil && !backupStatus.Failed {
+	if backupStatus.Failed {
+		backup.Status.CheckpointName = nil
+	} else if backupTracker != nil {
 		backup.Status.CheckpointName = backupStatus.CheckpointName
 	}
 	backup.Status.IncludedVolumes = toBackupVolumeInfo(backupStatus.Volumes)
@@ -674,10 +719,9 @@ func (ctrl *VMBackupController) startBackup(backup *backupv1.VirtualMachineBacku
 	}
 
 	log.Log.Object(backup).Infof("Starting backup for VMI %s with mode %s", vmi.Name, backupOptions.Mode)
-	backupType := backupv1.Full
 	if isIncrementalBackup(backup, backupTracker) {
 		backupOptions.Incremental = pointer.P(backupTracker.Status.LatestCheckpoint.Name)
-		backupType = backupv1.Incremental
+		backupOptions.IncrementalCreationTime = backupTracker.Status.LatestCheckpoint.CreationTime
 		log.Log.Object(backup).Infof("Setting incremental backup from checkpoint: %s", backupTracker.Status.LatestCheckpoint.Name)
 	}
 
@@ -691,20 +735,20 @@ func (ctrl *VMBackupController) startBackup(backup *backupv1.VirtualMachineBacku
 	}
 
 	setProgressing(backup)
-	backup.Status.Type = backupType
+	backup.Status.StartTimestamp = new(metav1.Now())
 	return nil
 }
 
-func (ctrl *VMBackupController) handleAbort(backup *backupv1.VirtualMachineBackup, vmi *v1.VirtualMachineInstance) error {
+func (ctrl *VMBackupController) abort(backup *backupv1.VirtualMachineBackup, vmi *v1.VirtualMachineInstance) error {
 	backupOptions := &backupv1.BackupOptions{
 		BackupName:      backup.Name,
 		Cmd:             backupv1.Abort,
 		BackupStartTime: &backup.CreationTimestamp,
 	}
-
 	if err := ctrl.client.VirtualMachineInstance(vmi.Namespace).Backup(context.Background(), vmi.Name, backupOptions); err != nil {
 		return err
 	}
+	ctrl.setAborting(backup)
 	return nil
 }
 
@@ -806,13 +850,30 @@ func getSourceName(backup *backupv1.VirtualMachineBackup, backupTracker *backupv
 	return backup.Spec.Source.Name
 }
 
+// BackupSourceVMName returns the name of the VM a backup targets, directly or through its
+// BackupTracker, or "" while that tracker is not found.
+func BackupSourceVMName(trackerStore cache.Store, backup *backupv1.VirtualMachineBackup) (string, error) {
+	tracker, err := backupTrackerFromStore(trackerStore, backup)
+	if err != nil {
+		return "", err
+	}
+	if tracker == nil && backup.Spec.Source.Kind == backupv1.VirtualMachineBackupTrackerGroupVersionKind.Kind {
+		return "", nil
+	}
+	return getSourceName(backup, tracker), nil
+}
+
 func (ctrl *VMBackupController) getBackupTracker(backup *backupv1.VirtualMachineBackup) (*backupv1.VirtualMachineBackupTracker, error) {
+	return backupTrackerFromStore(ctrl.backupTrackerInformer.GetStore(), backup)
+}
+
+func backupTrackerFromStore(trackerStore cache.Store, backup *backupv1.VirtualMachineBackup) (*backupv1.VirtualMachineBackupTracker, error) {
 	if backup.Spec.Source.Kind != backupv1.VirtualMachineBackupTrackerGroupVersionKind.Kind {
 		return nil, nil
 	}
 
 	objKey := types.NamespacedName{Namespace: backup.Namespace, Name: backup.Spec.Source.Name}.String()
-	obj, exists, err := ctrl.backupTrackerInformer.GetStore().GetByKey(objKey)
+	obj, exists, err := trackerStore.GetByKey(objKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get BackupTracker from store: %w", err)
 	}
@@ -866,7 +927,7 @@ func (ctrl *VMBackupController) vmiFromSource(backup *backupv1.VirtualMachineBac
 func (ctrl *VMBackupController) verifyVMIEligibleForBackup(vmi *v1.VirtualMachineInstance) string {
 	hasEligibleVolumes := false
 	for _, volume := range vmi.Spec.Volumes {
-		if IsCBTEligibleVolume(&volume) {
+		if IsCBTEligibleVolume(&volume, vmi.Spec.Domain.Devices.Disks) {
 			hasEligibleVolumes = true
 			break
 		}
@@ -976,9 +1037,12 @@ func (ctrl *VMBackupController) updateBackupTracker(namespace string, tracker *b
 	newCheckpoint := backupv1.BackupCheckpoint{
 		Name:         *backupStatus.CheckpointName,
 		CreationTime: backupStatus.StartTimestamp,
-		Volumes:      toBackupVolumeInfo(backupStatus.Volumes),
 	}
 
+	return ctrl.patchTrackerCheckpoint(namespace, tracker, newCheckpoint)
+}
+
+func (ctrl *VMBackupController) patchTrackerCheckpoint(namespace string, tracker *backupv1.VirtualMachineBackupTracker, newCheckpoint backupv1.BackupCheckpoint) error {
 	newStatus := &backupv1.VirtualMachineBackupTrackerStatus{
 		LatestCheckpoint: &newCheckpoint,
 	}
@@ -1007,16 +1071,10 @@ func (ctrl *VMBackupController) updateBackupTracker(namespace string, tracker *b
 		return fmt.Errorf("failed to patch BackupTracker status: %w", err)
 	}
 
-	log.Log.Infof("Successfully updated BackupTracker %s/%s with checkpoint %s",
-		namespace, tracker.Name, newCheckpoint.Name)
-	log.Log.V(3).Infof("Checkpoint details: name=%s, creationTime=%s, volumes=%d",
-		newCheckpoint.Name, newCheckpoint.CreationTime, len(newCheckpoint.Volumes))
+	log.Log.Infof("Successfully updated BackupTracker %s/%s with checkpoint %s created at %s",
+		namespace, tracker.Name, newCheckpoint.Name, newCheckpoint.CreationTime)
 
 	return nil
-}
-
-func isPushMode(backup *backupv1.VirtualMachineBackup) bool {
-	return backup.Spec.Mode == nil || *backup.Spec.Mode == backupv1.PushMode
 }
 
 func (ctrl *VMBackupController) cleanupVMIState(backup *backupv1.VirtualMachineBackup, vmi *v1.VirtualMachineInstance) (bool, error) {
@@ -1060,6 +1118,11 @@ func IsBackupTerminal(backup *backupv1.VirtualMachineBackup) bool {
 	return isBackupComplete(backup) || isBackupFailed(backup)
 }
 
+func isBackupExportReady(backup *backupv1.VirtualMachineBackup) bool {
+	cond := meta.FindStatusCondition(backupConditions(backup), string(backupv1.ConditionProgressing))
+	return cond != nil && cond.Reason == backupv1.ReasonExportReady
+}
+
 func isBackupDeleting(backup *backupv1.VirtualMachineBackup) bool {
 	return backup != nil && backup.DeletionTimestamp != nil
 }
@@ -1082,18 +1145,14 @@ func setProgressing(backup *backupv1.VirtualMachineBackup) {
 	})
 }
 
-func (ctrl *VMBackupController) setAborting(backup *backupv1.VirtualMachineBackup, message string) {
+func (ctrl *VMBackupController) setAborting(backup *backupv1.VirtualMachineBackup) {
 	cond := meta.FindStatusCondition(backup.Status.Conditions, string(backupv1.ConditionProgressing))
 	if cond == nil || cond.Reason != backupv1.ReasonAborting {
-		eventSev := corev1.EventTypeNormal
-		if isPushMode(backup) {
-			eventSev = corev1.EventTypeWarning
-		}
-		ctrl.recorder.Event(backup, eventSev, backupAbortingEvent, message)
+		ctrl.recorder.Event(backup, corev1.EventTypeNormal, backupAbortingEvent, backupAborting)
 	}
 	meta.SetStatusCondition(&backup.Status.Conditions, metav1.Condition{
 		Type: string(backupv1.ConditionProgressing), Status: metav1.ConditionTrue,
-		Reason: backupv1.ReasonAborting, Message: message,
+		Reason: backupv1.ReasonAborting, Message: backupAborting,
 	})
 }
 
@@ -1163,7 +1222,10 @@ func (ctrl *VMBackupController) setQuiescedCondition(backup *backupv1.VirtualMac
 func toBackupVolumeInfo(vols []v1.VirtualMachineInstanceBackupVolumeInfo) []backupv1.BackupVolumeInfo {
 	out := make([]backupv1.BackupVolumeInfo, len(vols))
 	for i, v := range vols {
-		out[i] = backupv1.BackupVolumeInfo{VolumeName: v.VolumeName}
+		out[i] = backupv1.BackupVolumeInfo{
+			VolumeName: v.VolumeName,
+			Type:       backupv1.BackupType(v.Type),
+		}
 	}
 	return out
 }

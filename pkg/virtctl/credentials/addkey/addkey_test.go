@@ -24,7 +24,6 @@ import (
 
 	"kubevirt.io/kubevirt/pkg/apimachinery/patch"
 	"kubevirt.io/kubevirt/pkg/libvmi"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/virtctl/testing"
 )
 
@@ -83,17 +82,15 @@ var _ = Describe("Credentials add-ssh-key", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      secretName,
-				Namespace: metav1.NamespaceDefault,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
-					Kind:       v1.VirtualMachineGroupVersionKind.Kind,
-					Name:       vm.Name,
-					UID:        vm.UID,
-					Controller: pointer.P(true),
-				}},
-			},
+			Name:      secretName,
+			Namespace: metav1.NamespaceDefault,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
+				Kind:       v1.VirtualMachineGroupVersionKind.Kind,
+				Name:       vm.Name,
+				UID:        vm.UID,
+				Controller: new(true),
+			}},
 		}
 		_, err = kubeClient.CoreV1().Secrets(metav1.NamespaceDefault).Create(context.Background(), secret, metav1.CreateOptions{})
 		Expect(err).ToNot(HaveOccurred())
@@ -113,7 +110,7 @@ var _ = Describe("Credentials add-ssh-key", func() {
 			"--file", "some-nonexisting-file.pub",
 			vmName,
 		)
-		Expect(err).To(MatchError(ContainSubstring("no such file or directory")))
+		Expect(err).To(MatchError(os.ErrNotExist))
 	})
 
 	It("should fail if VM does not exist", func() {
@@ -234,19 +231,55 @@ var _ = Describe("Credentials add-ssh-key", func() {
 		expectSecretToContainKey(kubeClient, secretName, testKeyFile)
 	})
 
+	It("should patch secret with key from file ending with a newline, without the newline", func() {
+		const testKeyFile = "key contents in file"
+
+		err := runAddKeyCommand(
+			"--user", userName,
+			"--file", writeKeyFile(testKeyFile+"\n"),
+			vmName,
+		)
+		Expect(err).ToNot(HaveOccurred())
+
+		expectSecretToContainKey(kubeClient, secretName, testKeyFile)
+	})
+
+	DescribeTable("should fail and not change the secret if the key is empty", func(keyArgs func() []string) {
+		dataBefore := map[string][]byte{"some-name": []byte(testKey)}
+		patchSecret(kubeClient, secretName, patch.WithReplace("/data", dataBefore))
+
+		args := []string{"--user", userName}
+		args = append(args, keyArgs()...)
+		args = append(args, vmName)
+		err := runAddKeyCommand(args...)
+		Expect(err).To(MatchError(ContainSubstring("SSH public key is empty")))
+
+		secret, err := kubeClient.CoreV1().Secrets(metav1.NamespaceDefault).Get(context.Background(), secretName, metav1.GetOptions{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(secret.Data).To(Equal(dataBefore))
+	},
+		Entry("with an empty key file", func() []string {
+			return []string{"--file", writeKeyFile("")}
+		}),
+		Entry("with a key file containing only whitespace", func() []string {
+			return []string{"--file", writeKeyFile(" \n\t\n")}
+		}),
+		Entry("with a key value containing only whitespace", func() []string {
+			return []string{"--value", "   "}
+		}),
+	)
+
 	It("should patch the secret specified by parameter", func() {
 		const secondSecretName = "second-secret"
 		secondSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: secondSecretName,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
-					Kind:       v1.VirtualMachineGroupVersionKind.Kind,
-					Name:       vm.Name,
-					UID:        vm.UID,
-					Controller: pointer.P(true),
-				}},
-			},
+			Name: secondSecretName,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
+				Kind:       v1.VirtualMachineGroupVersionKind.Kind,
+				Name:       vm.Name,
+				UID:        vm.UID,
+				Controller: new(true),
+			}},
 		}
 		_, err := kubeClient.CoreV1().Secrets(metav1.NamespaceDefault).Create(context.Background(), secondSecret, metav1.CreateOptions{})
 		Expect(err).ToNot(HaveOccurred())
@@ -283,6 +316,19 @@ var _ = Describe("Credentials add-ssh-key", func() {
 		err := runAddKeyCommand(
 			"--user", userName,
 			"--value", testKey,
+			vmName,
+		)
+		Expect(err).ToNot(HaveOccurred())
+
+		expectSecretToContainKey(kubeClient, secretName, testKey)
+	})
+
+	It("should not add key from file ending with a newline if secret already contains the key", func() {
+		patchSecret(kubeClient, secretName, patch.WithReplace("/data", map[string][]byte{"some-name": []byte(testKey)}))
+
+		err := runAddKeyCommand(
+			"--user", userName,
+			"--file", writeKeyFile(testKey+"\n"),
 			vmName,
 		)
 		Expect(err).ToNot(HaveOccurred())
@@ -449,6 +495,12 @@ func expectAccessCredentialIsSSHWithUser(credential *v1.AccessCredential, user s
 	Expect(credential.SSHPublicKey.Source.Secret.SecretName).ToNot(BeEmpty())
 	Expect(credential.SSHPublicKey.PropagationMethod.QemuGuestAgent).ToNot(BeNil())
 	Expect(credential.SSHPublicKey.PropagationMethod.QemuGuestAgent.Users).To(ContainElement(user))
+}
+
+func writeKeyFile(contents string) string {
+	filename := filepath.Join(GinkgoT().TempDir(), "test-key-file")
+	Expect(os.WriteFile(filename, []byte(contents), 0o600)).To(Succeed())
+	return filename
 }
 
 func runAddKeyCommand(args ...string) error {

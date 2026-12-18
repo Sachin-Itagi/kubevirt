@@ -28,7 +28,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "kubevirt.io/api/core/v1"
 
@@ -39,26 +38,26 @@ import (
 )
 
 type MockStore struct {
-	get  interface{}
-	list []interface{}
+	get  any
+	list []any
 }
 
-func (m *MockStore) Add(_ interface{}) error    { return nil }
-func (m *MockStore) Update(_ interface{}) error { return nil }
-func (m *MockStore) Delete(_ interface{}) error { return nil }
-func (m *MockStore) List() []interface{}        { return m.list }
-func (m *MockStore) ListKeys() []string         { return nil }
-func (m *MockStore) Get(_ interface{}) (item interface{}, exists bool, err error) {
+func (m *MockStore) Add(_ any) error    { return nil }
+func (m *MockStore) Update(_ any) error { return nil }
+func (m *MockStore) Delete(_ any) error { return nil }
+func (m *MockStore) List() []any        { return m.list }
+func (m *MockStore) ListKeys() []string { return nil }
+func (m *MockStore) Get(_ any) (item any, exists bool, err error) {
 	item = m.get
 	if m.get != nil {
 		exists = true
 	}
 	return
 }
-func (m *MockStore) GetByKey(_ string) (item interface{}, exists bool, err error) {
+func (m *MockStore) GetByKey(_ string) (item any, exists bool, err error) {
 	return nil, false, nil
 }
-func (m *MockStore) Replace([]interface{}, string) error  { return nil }
+func (m *MockStore) Replace([]any, string) error          { return nil }
 func (m *MockStore) Resync() error                        { return nil }
 func (m *MockStore) Bookmark(_ string)                    {}
 func (m *MockStore) LastStoreSyncResourceVersion() string { return "" }
@@ -72,9 +71,7 @@ const (
 
 func getConfig(registry, version string) *util.KubeVirtDeploymentConfig {
 	return util.GetTargetConfigFromKV(&v1.KubeVirt{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: Namespace,
-		},
+		Namespace: Namespace,
 		Spec: v1.KubeVirtSpec{
 			ImageRegistry: registry,
 			ImageTag:      version,
@@ -82,7 +79,7 @@ func getConfig(registry, version string) *util.KubeVirtDeploymentConfig {
 	})
 }
 
-func loadTargetStrategy(resource interface{}, config *util.KubeVirtDeploymentConfig, stores util.Stores) *install.Strategy {
+func loadTargetStrategy(resource any, config *util.KubeVirtDeploymentConfig, stores util.Stores) *install.Strategy {
 	var b bytes.Buffer
 	writer := bufio.NewWriter(&b)
 
@@ -90,18 +87,16 @@ func loadTargetStrategy(resource interface{}, config *util.KubeVirtDeploymentCon
 	writer.Flush()
 
 	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "kubevirt-install-strategy-",
-			Namespace:    config.GetNamespace(),
-			Labels: map[string]string{
-				v1.ManagedByLabel:       v1.ManagedByLabelOperatorValue,
-				v1.InstallStrategyLabel: "",
-			},
-			Annotations: map[string]string{
-				v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-				v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-				v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-			},
+		GenerateName: "kubevirt-install-strategy-",
+		Namespace:    config.GetNamespace(),
+		Labels: map[string]string{
+			v1.ManagedByLabel:       v1.ManagedByLabelOperatorValue,
+			v1.InstallStrategyLabel: "",
+		},
+		Annotations: map[string]string{
+			v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+			v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+			v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
 		},
 		Data: map[string]string{
 			"manifests": string(b.Bytes()),

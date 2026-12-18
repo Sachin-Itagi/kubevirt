@@ -32,6 +32,7 @@ import (
 type VolumeInfo struct {
 	Path       string
 	PVCName    string
+	VolumeName string
 	ArchiveURI string
 	DirURI     string
 	RawURI     string
@@ -40,9 +41,12 @@ type VolumeInfo struct {
 
 // BackupInfo contains paths for a backup volume
 type BackupInfo struct {
-	Path    string
-	DataURI string
-	MapURI  string
+	Path        string
+	DataURI     string
+	MapURI      string
+	Type        string
+	DiskPath    string
+	OverlayPath string
 }
 
 // ServerPaths contains static paths and per-volume paths
@@ -97,6 +101,7 @@ func CreateServerPaths(env map[string]string) *ServerPaths {
 		envPrefix := strings.TrimSuffix(k, "_EXPORT_PATH")
 		vi := VolumeInfo{
 			Path:       env[k],
+			VolumeName: env[envPrefix+"_EXPORT_VOLUME_NAME"],
 			ArchiveURI: env[envPrefix+"_EXPORT_ARCHIVE_URI"],
 			DirURI:     env[envPrefix+"_EXPORT_DIR_URI"],
 			RawURI:     env[envPrefix+"_EXPORT_RAW_URI"],
@@ -107,9 +112,12 @@ func CreateServerPaths(env map[string]string) *ServerPaths {
 	for _, k := range backupKeys {
 		envPrefix := strings.TrimSuffix(k, "_BACKUP_PATH")
 		bi := BackupInfo{
-			Path:    env[k],
-			DataURI: env[envPrefix+"_DATA_URI"],
-			MapURI:  env[envPrefix+"_MAP_URI"],
+			Path:        env[k],
+			DataURI:     env[envPrefix+"_DATA_URI"],
+			MapURI:      env[envPrefix+"_MAP_URI"],
+			Type:        env[envPrefix+"_TYPE"],
+			DiskPath:    env[envPrefix+"_DISK_PATH"],
+			OverlayPath: env[envPrefix+"_OVERLAY_PATH"],
 		}
 		result.Backups = append(result.Backups, bi)
 	}

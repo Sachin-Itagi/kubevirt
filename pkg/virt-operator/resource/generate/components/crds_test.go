@@ -14,14 +14,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/jsonpath"
 
-	backupv1alpha1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1beta1 "kubevirt.io/api/backup/v1beta1"
 	clonev1beta1 "kubevirt.io/api/clone/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 	exportv1 "kubevirt.io/api/export/v1"
 	poolv1 "kubevirt.io/api/pool/v1beta1"
 	snapshotv1beta1 "kubevirt.io/api/snapshot/v1beta1"
-
-	"kubevirt.io/kubevirt/pkg/pointer"
 )
 
 const timestamp = "2025-01-01T12:34:56Z"
@@ -146,7 +144,7 @@ var _ = Describe("CRDs", func() {
 		Entry("for VirtualMachineClusterPreference", NewVirtualMachineClusterPreferenceCrd),
 		Entry("for VirtualMachineClone", NewVirtualMachineCloneCrd, "Phase", "SourceVirtualMachine", "TargetVirtualMachine"),
 		Entry("for MigrationPolicy", NewMigrationPolicyCrd),
-		Entry("for VirtualMachineBackup", NewVirtualMachineBackupCrd, "SourceKind", "SourceName", "Type", "CheckpointName"),
+		Entry("for VirtualMachineBackup", NewVirtualMachineBackupCrd, "SourceKind", "SourceName", "CheckpointName", "StartTime"),
 		Entry("for VirtualMachineBackupTracker", NewVirtualMachineBackupTrackerCrd, "SourceKind", "SourceName", "LatestCheckpoint", "CheckpointTime"),
 	)
 
@@ -163,9 +161,7 @@ var _ = Describe("CRDs", func() {
 	},
 		Entry("for VirtualMachineInstance", NewVirtualMachineInstanceCrd,
 			v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					CreationTimestamp: createTime(),
-				},
+				CreationTimestamp: createTime(),
 				Status: v1.VirtualMachineInstanceStatus{
 					Phase: v1.Running,
 					Interfaces: []v1.VirtualMachineInstanceNetworkInterface{
@@ -194,9 +190,7 @@ var _ = Describe("CRDs", func() {
 		),
 		Entry("for VirtualMachine", NewVirtualMachineCrd,
 			v1.VirtualMachine{
-				ObjectMeta: metav1.ObjectMeta{
-					CreationTimestamp: createTime(),
-				},
+				CreationTimestamp: createTime(),
 				Status: v1.VirtualMachineStatus{
 					PrintableStatus: v1.VirtualMachineStatusRunning,
 					Conditions: []v1.VirtualMachineCondition{
@@ -211,11 +205,9 @@ var _ = Describe("CRDs", func() {
 		),
 		Entry("for VirtualMachineInstanceReplicaSet", NewReplicaSetCrd,
 			v1.VirtualMachineInstanceReplicaSet{
-				ObjectMeta: metav1.ObjectMeta{
-					CreationTimestamp: createTime(),
-				},
+				CreationTimestamp: createTime(),
 				Spec: v1.VirtualMachineInstanceReplicaSetSpec{
-					Replicas: pointer.P(int32(2)),
+					Replicas: new(int32(2)),
 				},
 				Status: v1.VirtualMachineInstanceReplicaSetStatus{
 					Replicas:      int32(4),
@@ -237,9 +229,7 @@ var _ = Describe("CRDs", func() {
 		),
 		Entry("for KubeVirt", NewKubeVirtCrd,
 			v1.KubeVirt{
-				ObjectMeta: metav1.ObjectMeta{
-					CreationTimestamp: createTime(),
-				},
+				CreationTimestamp: createTime(),
 				Status: v1.KubeVirtStatus{
 					Phase: v1.KubeVirtPhaseDeployed,
 				},
@@ -248,11 +238,9 @@ var _ = Describe("CRDs", func() {
 		),
 		Entry("for VirtualMachinePool", NewVirtualMachinePoolCrd,
 			poolv1.VirtualMachinePool{
-				ObjectMeta: metav1.ObjectMeta{
-					CreationTimestamp: createTime(),
-				},
+				CreationTimestamp: createTime(),
 				Spec: poolv1.VirtualMachinePoolSpec{
-					Replicas: pointer.P(int32(2)),
+					Replicas: new(int32(2)),
 				},
 				Status: poolv1.VirtualMachinePoolStatus{
 					Replicas:      int32(4),
@@ -271,10 +259,10 @@ var _ = Describe("CRDs", func() {
 				},
 				Status: &snapshotv1beta1.VirtualMachineSnapshotStatus{
 					Phase:        snapshotv1beta1.InProgress,
-					ReadyToUse:   pointer.P(false),
-					CreationTime: pointer.P(createTime()),
+					ReadyToUse:   new(false),
+					CreationTime: new(createTime()),
 					Error: &snapshotv1beta1.Error{
-						Message: pointer.P("test-error"),
+						Message: new("test-error"),
 					},
 				},
 			},
@@ -283,10 +271,10 @@ var _ = Describe("CRDs", func() {
 		Entry("for VirtualMachineSnapshotContent", NewVirtualMachineSnapshotContentCrd,
 			snapshotv1beta1.VirtualMachineSnapshotContent{
 				Status: &snapshotv1beta1.VirtualMachineSnapshotContentStatus{
-					ReadyToUse:   pointer.P(false),
-					CreationTime: pointer.P(createTime()),
+					ReadyToUse:   new(false),
+					CreationTime: new(createTime()),
 					Error: &snapshotv1beta1.Error{
-						Message: pointer.P("test-error"),
+						Message: new("test-error"),
 					},
 				},
 			},
@@ -301,8 +289,8 @@ var _ = Describe("CRDs", func() {
 					},
 				},
 				Status: &snapshotv1beta1.VirtualMachineRestoreStatus{
-					Complete:    pointer.P(false),
-					RestoreTime: pointer.P(createTime()),
+					Complete:    new(false),
+					RestoreTime: new(createTime()),
 				},
 			},
 			"VirtualMachine", "test-vm", "false", timestamp,
@@ -338,32 +326,32 @@ var _ = Describe("CRDs", func() {
 			"RestoreInProgress", "test-source", "test-target",
 		),
 		Entry("for VirtualMachineBackup", NewVirtualMachineBackupCrd,
-			backupv1alpha1.VirtualMachineBackup{
-				Spec: backupv1alpha1.VirtualMachineBackupSpec{
+			backupv1beta1.VirtualMachineBackup{
+				Spec: backupv1beta1.VirtualMachineBackupSpec{
 					Source: k8sv1.TypedLocalObjectReference{
 						Kind: "VirtualMachineBackupTracker",
 						Name: "test-tracker",
 					},
 				},
-				Status: &backupv1alpha1.VirtualMachineBackupStatus{
-					Type:           backupv1alpha1.Full,
-					CheckpointName: pointer.P("test-checkpoint"),
+				Status: &backupv1beta1.VirtualMachineBackupStatus{
+					CheckpointName: new("test-checkpoint"),
+					StartTimestamp: &metav1.Time{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 				},
 			},
-			"VirtualMachineBackupTracker", "test-tracker", "Full", "test-checkpoint",
+			"VirtualMachineBackupTracker", "test-tracker", "test-checkpoint", "2026-01-01T00:00:00Z",
 		),
 		Entry("for VirtualMachineBackupTracker", NewVirtualMachineBackupTrackerCrd,
-			backupv1alpha1.VirtualMachineBackupTracker{
-				Spec: backupv1alpha1.VirtualMachineBackupTrackerSpec{
+			backupv1beta1.VirtualMachineBackupTracker{
+				Spec: backupv1beta1.VirtualMachineBackupTrackerSpec{
 					Source: k8sv1.TypedLocalObjectReference{
 						Kind: "VirtualMachine",
 						Name: "test-vm",
 					},
 				},
-				Status: &backupv1alpha1.VirtualMachineBackupTrackerStatus{
-					LatestCheckpoint: &backupv1alpha1.BackupCheckpoint{
+				Status: &backupv1beta1.VirtualMachineBackupTrackerStatus{
+					LatestCheckpoint: &backupv1beta1.BackupCheckpoint{
 						Name:         "test-checkpoint",
-						CreationTime: pointer.P(createTime()),
+						CreationTime: new(createTime()),
 					},
 				},
 			},

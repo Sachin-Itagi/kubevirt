@@ -11,7 +11,6 @@ import (
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/log"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/components"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/placement"
 	"kubevirt.io/kubevirt/pkg/virt-operator/util"
@@ -30,26 +29,22 @@ func (c *KubeVirtController) generateInstallStrategyJob(infraPlacement *v1.Compo
 	}
 
 	job := &batchv1.Job{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "batch/v1",
-			Kind:       "Job",
-		},
+		APIVersion: "batch/v1",
+		Kind:       "Job",
 
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:    c.operatorNamespace,
-			GenerateName: "virt-operator-install-strategy-",
-			Labels: map[string]string{
-				v1.AppLabel:             "",
-				v1.ManagedByLabel:       v1.ManagedByLabelOperatorValue,
-				v1.InstallStrategyLabel: "",
-			},
-			Annotations: map[string]string{
-				// Deprecated, keep it for backwards compatibility
-				v1.InstallStrategyVersionAnnotation: config.GetKubeVirtVersion(),
-				// Deprecated, keep it for backwards compatibility
-				v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-				v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-			},
+		Namespace:    c.operatorNamespace,
+		GenerateName: "virt-operator-install-strategy-",
+		Labels: map[string]string{
+			v1.AppLabel:             "",
+			v1.ManagedByLabel:       v1.ManagedByLabelOperatorValue,
+			v1.InstallStrategyLabel: "",
+		},
+		Annotations: map[string]string{
+			// Deprecated, keep it for backwards compatibility
+			v1.InstallStrategyVersionAnnotation: config.GetKubeVirtVersion(),
+			// Deprecated, keep it for backwards compatibility
+			v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+			v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
 		},
 		Spec: batchv1.JobSpec{
 			Template: k8sv1.PodTemplateSpec{
@@ -94,11 +89,11 @@ func (c *KubeVirtController) generateInstallStrategyJob(infraPlacement *v1.Compo
 								},
 							},
 							SecurityContext: &k8sv1.SecurityContext{
-								AllowPrivilegeEscalation: pointer.P(false),
+								AllowPrivilegeEscalation: new(false),
 								Capabilities: &k8sv1.Capabilities{
 									Drop: []k8sv1.Capability{"ALL"},
 								},
-								RunAsNonRoot: pointer.P(true),
+								RunAsNonRoot: new(true),
 								SeccompProfile: &k8sv1.SeccompProfile{
 									Type: k8sv1.SeccompProfileTypeRuntimeDefault,
 								},

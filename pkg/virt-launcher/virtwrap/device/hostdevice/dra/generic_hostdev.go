@@ -21,6 +21,7 @@ package dra
 
 import (
 	"fmt"
+	"slices"
 
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/log"
@@ -106,6 +107,7 @@ func createHostDeviceForHostDevice(hd v1.HostDevice, basePath string, vmiSpecs v
 			Alias:   api.NewUserDefinedAlias(DRAHostDeviceAliasPrefix + hd.Name),
 			Source:  api.HostDeviceSource{Address: hostAddr},
 			Type:    api.HostDevicePCI,
+			Mode:    "subsystem",
 			Managed: "no",
 		}, nil
 	}
@@ -128,10 +130,5 @@ func validateCreationOfDRAHostDevices(genericHostDevices []v1.HostDevice, hostDe
 }
 
 func hasHostDevicesWithDRA(vmi *v1.VirtualMachineInstance) bool {
-	for _, hd := range vmi.Spec.Domain.Devices.HostDevices {
-		if drautil.IsHostDeviceDRA(hd) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(vmi.Spec.Domain.Devices.HostDevices, drautil.IsHostDeviceDRA)
 }

@@ -92,13 +92,13 @@
      }
     }
    },
-   "/apis/backup.kubevirt.io/v1alpha1/": {
+   "/apis/backup.kubevirt.io/v1beta1/": {
     "get": {
      "description": "Get KubeVirt API Resources",
      "produces": [
       "application/json"
      ],
-     "operationId": "getAPIResources-backup.kubevirt.io-v1alpha1",
+     "operationId": "getAPIResources-backup.kubevirt.io-v1beta1",
      "responses": {
       "200": {
        "description": "OK",
@@ -118,7 +118,7 @@
      }
     }
    },
-   "/apis/backup.kubevirt.io/v1alpha1/namespaces/{namespace}/virtualmachinebackups": {
+   "/apis/backup.kubevirt.io/v1beta1/namespaces/{namespace}/virtualmachinebackups": {
     "get": {
      "description": "Get a list of VirtualMachineBackup objects.",
      "produces": [
@@ -160,7 +160,7 @@
       "200": {
        "description": "OK",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackupList"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackupList"
        }
       },
       "401": {
@@ -188,7 +188,7 @@
        "in": "body",
        "required": true,
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       {
@@ -199,19 +199,19 @@
       "200": {
        "description": "OK",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       "201": {
        "description": "Created",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       "202": {
        "description": "Accepted",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       "401": {
@@ -271,7 +271,7 @@
      }
     }
    },
-   "/apis/backup.kubevirt.io/v1alpha1/namespaces/{namespace}/virtualmachinebackups/{name}": {
+   "/apis/backup.kubevirt.io/v1beta1/namespaces/{namespace}/virtualmachinebackups/{name}": {
     "get": {
      "description": "Get a VirtualMachineBackup object.",
      "produces": [
@@ -292,7 +292,7 @@
       "200": {
        "description": "OK",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       "401": {
@@ -320,7 +320,7 @@
        "in": "body",
        "required": true,
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       }
      ],
@@ -328,13 +328,13 @@
       "200": {
        "description": "OK",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       "201": {
        "description": "Create",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       "401": {
@@ -404,7 +404,7 @@
       "200": {
        "description": "OK",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
        }
       },
       "401": {
@@ -429,7 +429,7 @@
      }
     ]
    },
-   "/apis/backup.kubevirt.io/v1alpha1/virtualmachinebackups": {
+   "/apis/backup.kubevirt.io/v1beta1/virtualmachinebackups": {
     "get": {
      "description": "Get a list of all VirtualMachineBackup objects.",
      "produces": [
@@ -442,7 +442,7 @@
       "200": {
        "description": "OK",
        "schema": {
-        "$ref": "#/definitions/v1alpha1.VirtualMachineBackupList"
+        "$ref": "#/definitions/v1beta1.VirtualMachineBackupList"
        }
       },
       "401": {
@@ -480,7 +480,7 @@
      }
     ]
    },
-   "/apis/backup.kubevirt.io/v1alpha1/watch/namespaces/{namespace}/virtualmachinebackups": {
+   "/apis/backup.kubevirt.io/v1beta1/watch/namespaces/{namespace}/virtualmachinebackups": {
     "get": {
      "description": "Watch a VirtualMachineBackup object.",
      "produces": [
@@ -532,7 +532,7 @@
      }
     ]
    },
-   "/apis/backup.kubevirt.io/v1alpha1/watch/virtualmachinebackups": {
+   "/apis/backup.kubevirt.io/v1beta1/watch/virtualmachinebackups": {
     "get": {
      "description": "Watch a VirtualMachineBackupList object.",
      "produces": [
@@ -8589,7 +8589,7 @@
        "in": "body",
        "required": true,
        "schema": {
-        "$ref": "#/definitions/v1alpha1.BackupOptions"
+        "$ref": "#/definitions/v1beta1.BackupOptions"
        }
       }
      ],
@@ -8611,6 +8611,67 @@
       },
       "404": {
        "description": "Not Found",
+       "schema": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "uniqueItems": true,
+      "type": "string",
+      "description": "Name of the resource",
+      "name": "name",
+      "in": "path",
+      "required": true
+     },
+     {
+      "$ref": "#/parameters/namespace-nfszEHZ0"
+     }
+    ]
+   },
+   "/apis/subresources.kubevirt.io/v1/namespaces/{namespace}/virtualmachineinstances/{name}/commitsnapshot": {
+    "put": {
+     "description": "Commit the copy-on-write overlays of a VirtualMachineInstance back into their base images.",
+     "consumes": [
+      "*/*"
+     ],
+     "operationId": "v1CommitSnapshot",
+     "parameters": [
+      {
+       "name": "body",
+       "in": "body",
+       "required": true,
+       "schema": {
+        "$ref": "#/definitions/v1.SnapshotOverlayOptions"
+       }
+      }
+     ],
+     "responses": {
+      "200": {
+       "description": "OK",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "400": {
+       "description": "Bad Request",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "401": {
+       "description": "Unauthorized"
+      },
+      "404": {
+       "description": "Not Found",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "500": {
+       "description": "Internal Server Error",
        "schema": {
         "type": "string"
        }
@@ -8669,6 +8730,67 @@
        "required": true,
        "schema": {
         "$ref": "#/definitions/v1.EvacuateCancelOptions"
+       }
+      }
+     ],
+     "responses": {
+      "200": {
+       "description": "OK",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "400": {
+       "description": "Bad Request",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "401": {
+       "description": "Unauthorized"
+      },
+      "404": {
+       "description": "Not Found",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "500": {
+       "description": "Internal Server Error",
+       "schema": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "uniqueItems": true,
+      "type": "string",
+      "description": "Name of the resource",
+      "name": "name",
+      "in": "path",
+      "required": true
+     },
+     {
+      "$ref": "#/parameters/namespace-nfszEHZ0"
+     }
+    ]
+   },
+   "/apis/subresources.kubevirt.io/v1/namespaces/{namespace}/virtualmachineinstances/{name}/externalsnapshot": {
+    "put": {
+     "description": "Redirect the disks of a VirtualMachineInstance to copy-on-write overlays.",
+     "consumes": [
+      "*/*"
+     ],
+     "operationId": "v1ExternalSnapshot",
+     "parameters": [
+      {
+       "name": "body",
+       "in": "body",
+       "required": true,
+       "schema": {
+        "$ref": "#/definitions/v1.SnapshotOverlayOptions"
        }
       }
      ],
@@ -8992,61 +9114,6 @@
      },
      {
       "$ref": "#/parameters/protocol-B-mX08es"
-     }
-    ]
-   },
-   "/apis/subresources.kubevirt.io/v1/namespaces/{namespace}/virtualmachineinstances/{name}/redefine-checkpoint": {
-    "put": {
-     "description": "Redefine a checkpoint for a VirtualMachineInstance.",
-     "consumes": [
-      "*/*"
-     ],
-     "operationId": "v1RedefineCheckpoint",
-     "parameters": [
-      {
-       "name": "body",
-       "in": "body",
-       "required": true,
-       "schema": {
-        "$ref": "#/definitions/v1alpha1.BackupCheckpoint"
-       }
-      }
-     ],
-     "responses": {
-      "200": {
-       "description": "OK",
-       "schema": {
-        "type": "string"
-       }
-      },
-      "400": {
-       "description": "Bad Request",
-       "schema": {
-        "type": "string"
-       }
-      },
-      "401": {
-       "description": "Unauthorized"
-      },
-      "404": {
-       "description": "Not Found",
-       "schema": {
-        "type": "string"
-       }
-      }
-     }
-    },
-    "parameters": [
-     {
-      "uniqueItems": true,
-      "type": "string",
-      "description": "Name of the resource",
-      "name": "name",
-      "in": "path",
-      "required": true
-     },
-     {
-      "$ref": "#/parameters/namespace-nfszEHZ0"
      }
     ]
    },
@@ -10420,7 +10487,7 @@
        "in": "body",
        "required": true,
        "schema": {
-        "$ref": "#/definitions/v1alpha1.BackupOptions"
+        "$ref": "#/definitions/v1beta1.BackupOptions"
        }
       }
      ],
@@ -10442,6 +10509,67 @@
       },
       "404": {
        "description": "Not Found",
+       "schema": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "uniqueItems": true,
+      "type": "string",
+      "description": "Name of the resource",
+      "name": "name",
+      "in": "path",
+      "required": true
+     },
+     {
+      "$ref": "#/parameters/namespace-nfszEHZ0"
+     }
+    ]
+   },
+   "/apis/subresources.kubevirt.io/v1alpha3/namespaces/{namespace}/virtualmachineinstances/{name}/commitsnapshot": {
+    "put": {
+     "description": "Commit the copy-on-write overlays of a VirtualMachineInstance back into their base images.",
+     "consumes": [
+      "*/*"
+     ],
+     "operationId": "v1alpha3CommitSnapshot",
+     "parameters": [
+      {
+       "name": "body",
+       "in": "body",
+       "required": true,
+       "schema": {
+        "$ref": "#/definitions/v1.SnapshotOverlayOptions"
+       }
+      }
+     ],
+     "responses": {
+      "200": {
+       "description": "OK",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "400": {
+       "description": "Bad Request",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "401": {
+       "description": "Unauthorized"
+      },
+      "404": {
+       "description": "Not Found",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "500": {
+       "description": "Internal Server Error",
        "schema": {
         "type": "string"
        }
@@ -10500,6 +10628,67 @@
        "required": true,
        "schema": {
         "$ref": "#/definitions/v1.EvacuateCancelOptions"
+       }
+      }
+     ],
+     "responses": {
+      "200": {
+       "description": "OK",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "400": {
+       "description": "Bad Request",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "401": {
+       "description": "Unauthorized"
+      },
+      "404": {
+       "description": "Not Found",
+       "schema": {
+        "type": "string"
+       }
+      },
+      "500": {
+       "description": "Internal Server Error",
+       "schema": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "uniqueItems": true,
+      "type": "string",
+      "description": "Name of the resource",
+      "name": "name",
+      "in": "path",
+      "required": true
+     },
+     {
+      "$ref": "#/parameters/namespace-nfszEHZ0"
+     }
+    ]
+   },
+   "/apis/subresources.kubevirt.io/v1alpha3/namespaces/{namespace}/virtualmachineinstances/{name}/externalsnapshot": {
+    "put": {
+     "description": "Redirect the disks of a VirtualMachineInstance to copy-on-write overlays.",
+     "consumes": [
+      "*/*"
+     ],
+     "operationId": "v1alpha3ExternalSnapshot",
+     "parameters": [
+      {
+       "name": "body",
+       "in": "body",
+       "required": true,
+       "schema": {
+        "$ref": "#/definitions/v1.SnapshotOverlayOptions"
        }
       }
      ],
@@ -10823,61 +11012,6 @@
      },
      {
       "$ref": "#/parameters/protocol-B-mX08es"
-     }
-    ]
-   },
-   "/apis/subresources.kubevirt.io/v1alpha3/namespaces/{namespace}/virtualmachineinstances/{name}/redefine-checkpoint": {
-    "put": {
-     "description": "Redefine a checkpoint for a VirtualMachineInstance.",
-     "consumes": [
-      "*/*"
-     ],
-     "operationId": "v1alpha3RedefineCheckpoint",
-     "parameters": [
-      {
-       "name": "body",
-       "in": "body",
-       "required": true,
-       "schema": {
-        "$ref": "#/definitions/v1alpha1.BackupCheckpoint"
-       }
-      }
-     ],
-     "responses": {
-      "200": {
-       "description": "OK",
-       "schema": {
-        "type": "string"
-       }
-      },
-      "400": {
-       "description": "Bad Request",
-       "schema": {
-        "type": "string"
-       }
-      },
-      "401": {
-       "description": "Unauthorized"
-      },
-      "404": {
-       "description": "Not Found",
-       "schema": {
-        "type": "string"
-       }
-      }
-     }
-    },
-    "parameters": [
-     {
-      "uniqueItems": true,
-      "type": "string",
-      "description": "Name of the resource",
-      "name": "name",
-      "in": "path",
-      "required": true
-     },
-     {
-      "$ref": "#/parameters/namespace-nfszEHZ0"
      }
     ]
    },
@@ -12070,7 +12204,7 @@
    "/healthz": {
     "get": {
      "description": "Health endpoint",
-     "operationId": "func17",
+     "operationId": "func1",
      "responses": {
       "401": {
        "description": "Unauthorized"
@@ -12492,6 +12626,25 @@
      "volumeName": {
       "description": "volumeName is the binding reference to the PersistentVolume backing this claim.",
       "type": "string"
+     }
+    }
+   },
+   "io.k8s.api.core.v1.PersistentVolumeClaimTemplate": {
+    "description": "PersistentVolumeClaimTemplate is used to produce PersistentVolumeClaim objects as part of an EphemeralVolumeSource.",
+    "type": "object",
+    "required": [
+     "spec"
+    ],
+    "properties": {
+     "metadata": {
+      "description": "May contain labels and annotations that will be copied into the PVC when creating it. No other fields are allowed and will be rejected during validation.",
+      "default": {},
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"
+     },
+     "spec": {
+      "description": "The specification for the PersistentVolumeClaim. The entire content is copied unchanged into the PVC that gets created from this template. The same fields as in a PersistentVolumeClaim are also valid here.",
+      "default": {},
+      "$ref": "#/definitions/io.k8s.api.core.v1.PersistentVolumeClaimSpec"
      }
     }
    },
@@ -13846,7 +13999,7 @@
     "type": "object",
     "properties": {
      "cores": {
-      "description": "Cores specifies the number of cores inside the vmi. Must be a value greater or equal 1.",
+      "description": "Cores specifies the number of cores inside the vmi. Defaults to 1 if omitted or set to 0.",
       "type": "integer",
       "format": "int64"
      },
@@ -13884,12 +14037,12 @@
       "$ref": "#/definitions/v1.Realtime"
      },
      "sockets": {
-      "description": "Sockets specifies the number of sockets inside the vmi. Must be a value greater or equal 1.",
+      "description": "Sockets specifies the number of sockets inside the vmi. Defaults to 1 if omitted or set to 0. If cores, sockets and threads are all omitted or set to 0, sockets defaults to the CPU limit, if specified, or the CPU request, rounded up to the nearest integer.",
       "type": "integer",
       "format": "int64"
      },
      "threads": {
-      "description": "Threads specifies the number of threads inside the vmi. Must be a value greater or equal 1.",
+      "description": "Threads specifies the number of threads inside the vmi. Defaults to 1 if omitted or set to 0.",
       "type": "integer",
       "format": "int64"
      }
@@ -14564,7 +14717,7 @@
       "type": "boolean"
      },
      "blockMultiQueue": {
-      "description": "Whether or not to enable virtio multi-queue for block devices. Defaults to false.",
+      "description": "Whether or not to enable virtio multi-queue for block devices. Explicit false configures a single request queue. When omitted, the queue count depends on device and IOThread configuration, falling back to hypervisor defaults when unspecified.",
       "type": "boolean"
      },
      "clientPassthrough": {
@@ -16519,6 +16672,7 @@
     }
    },
    "v1.MemoryDumpVolumeSource": {
+    "description": "MemoryDumpVolumeSource represents a memory dump PVC in the volumes of a VMI. Deprecated: memory dumps are attached as utility volumes of type MemoryDump.",
     "type": "object",
     "required": [
      "claimName"
@@ -16597,6 +16751,10 @@
     "properties": {
      "allowAutoConverge": {
       "description": "AllowAutoConverge allows the platform to compromise performance/availability of VMIs to guarantee successful VMI live migrations. Defaults to false",
+      "type": "boolean"
+     },
+     "allowMigrationNetworkFallback": {
+      "description": "AllowMigrationNetworkFallback specifies whether to fall back to the pod network when the configured migration network (Network) does not provide a usable IP. When false or unset, virt-handler and the synchronization controllers fail to start in that case. When true, they use the pod network instead. The value is read once at startup, so changing it rolls the virt-handler and synchronization-controller pods. Defaults to false.",
       "type": "boolean"
      },
      "allowPostCopy": {
@@ -16702,7 +16860,7 @@
     "type": "object",
     "properties": {
      "guestMappingPassthrough": {
-      "description": "GuestMappingPassthrough will create an efficient guest topology based on host CPUs exclusively assigned to a pod. The created topology ensures that memory and CPUs on the virtual numa nodes never cross boundaries of host numa nodes.",
+      "description": "GuestMappingPassthrough will create an efficient guest topology based on host CPUs exclusively assigned to a pod. The created topology ensures that memory and CPUs on the virtual numa nodes never cross boundaries of host numa nodes. It is not supported on a VMI with dedicatedCPUPlacement while the CPUsWithDRA feature gate is enabled, because the host CPUs are then assigned by the DRA driver instead of by kubelet's CPU manager.",
       "$ref": "#/definitions/v1.NUMAGuestMappingPassthrough"
      }
     }
@@ -16944,7 +17102,7 @@
     }
    },
    "v1.PermittedHostDevices": {
-    "description": "PermittedHostDevices holds information about devices allowed for passthrough",
+    "description": "PermittedHostDevices holds information about devices allowed for passthrough.\n\nvirt-handler exposes each entry as a device plugin. An entry that does not set externalResourceProvider can be allocated only by virt-controller.",
     "type": "object",
     "properties": {
      "mediatedDevices": {
@@ -17629,6 +17787,29 @@
      "serviceAccountName": {
       "description": "Name of the service account in the pod's namespace to use. More info: https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/",
       "type": "string"
+     }
+    }
+   },
+   "v1.SnapshotOverlayOptions": {
+    "description": "SnapshotOverlayOptions names the utility volume the copy-on-write overlays of an External mode VirtualMachineSnapshot are written to",
+    "type": "object",
+    "required": [
+     "volumeName"
+    ],
+    "properties": {
+     "volumeName": {
+      "description": "VolumeName is the utility volume attached to the VirtualMachineInstance",
+      "type": "string",
+      "default": ""
+     },
+     "volumes": {
+      "description": "Volumes are the volumes the snapshot captures, the only ones put on overlays. Not used to commit the overlays.",
+      "type": "array",
+      "items": {
+       "type": "string",
+       "default": ""
+      },
+      "x-kubernetes-list-type": "atomic"
      }
     }
    },
@@ -18635,6 +18816,10 @@
      "volumeName"
     ],
     "properties": {
+     "type": {
+      "description": "Type is how the volume was backed up, either Full or Incremental.",
+      "type": "string"
+     },
      "volumeName": {
       "description": "VolumeName is the volume name from VMI spec",
       "type": "string",
@@ -19416,7 +19601,7 @@
     "type": "object",
     "properties": {
      "infoSource": {
-      "description": "Specifies the origin of the interface data collected. values: domain, guest-agent, multus-status.",
+      "description": "Specifies the origin of the interface data collected. values: domain, guest-agent, multus-status, pod-status.",
       "type": "string"
      },
      "interfaceName": {
@@ -19801,7 +19986,7 @@
       "$ref": "#/definitions/v1.Probe"
      },
      "resourceClaims": {
-      "description": "ResourceClaims define which ResourceClaims must be allocated and reserved before the VMI, hence virt-launcher pod is allowed to start. The resources will be made available to the domain which consumes them by name.\n\nThis is an alpha field and requires enabling the DynamicResourceAllocation feature gate in kubernetes\n https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/\nThis field should only be configured if one of the feature-gates GPUsWithDRA, HostDevicesWithDRA, or NetworkDevicesWithDRA is enabled. This feature is in alpha.",
+      "description": "ResourceClaims define which ResourceClaims must be allocated and reserved before the VMI, hence virt-launcher pod is allowed to start. The resources will be made available to the domain which consumes them by name.\n\nThis field should only be configured if one of the feature-gates GPUsWithDRA, HostDevicesWithDRA, or NetworkDevicesWithDRA is enabled.",
       "type": "array",
       "items": {
        "default": {},
@@ -19867,6 +20052,10 @@
        "name"
       ],
       "x-kubernetes-list-type": "map"
+     },
+     "virtualMachineState": {
+      "description": "VirtualMachineState references or templates the PVC that backs the VirtualMachineState (persistent UEFI, TPM and CBT state). When set, it takes precedence over the implicit VirtualMachineState PVC creation that happens when persistent TPM/EFI or CBT is enabled, and any enabled TPM or EFI feature is treated as persistent unless explicitly opted out via Persistent: false.",
+      "$ref": "#/definitions/v1.VirtualMachineStateSpec"
      },
      "volumes": {
       "description": "List of volumes that can be mounted by disks belonging to the vmi.",
@@ -20010,12 +20199,20 @@
       "description": "SELinuxContext is the actual SELinux context of the virt-launcher pod",
       "type": "string"
      },
+     "snapshotOverlayPVCUID": {
+      "description": "SnapshotOverlayPVCUID identifies the scratch PVC verified for the OverlaySnapshotActive condition. Updated together with that condition.",
+      "type": "string"
+     },
      "topologyHints": {
       "$ref": "#/definitions/v1.TopologyHints"
      },
      "virtualMachineRevisionName": {
       "description": "VirtualMachineRevisionName is used to get the vm revision of the vmi when doing an online vm snapshot",
       "type": "string"
+     },
+     "virtualMachineStateVolume": {
+      "description": "VirtualMachineStateVolume tracks the live VirtualMachineState PVC (persistent UEFI, TPM and CBT state). It is the source of truth for the PVC name, which may differ from the referenced source after a migration. It is populated for both the declarative and the implicit paths.",
+      "$ref": "#/definitions/v1.VolumeStatus"
      },
      "volumeStatus": {
       "description": "VolumeStatus contains the statuses of all the volumes",
@@ -20205,11 +20402,43 @@
      }
     }
    },
+   "v1.VirtualMachineStateSource": {
+    "description": "VirtualMachineStateSource references an existing PVC to adopt as the starting VirtualMachineState.",
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "properties": {
+     "name": {
+      "description": "Name of the source PVC.",
+      "type": "string",
+      "default": ""
+     }
+    }
+   },
+   "v1.VirtualMachineStateSpec": {
+    "description": "VirtualMachineStateSpec references or templates the PVC that backs the VirtualMachineState (persistent UEFI, TPM and CBT state). At least one of VolumeClaimTemplate or Source must be set.",
+    "type": "object",
+    "properties": {
+     "source": {
+      "description": "Source is an existing PVC to adopt as the starting VirtualMachineState. The controller does not take ownership of a PVC referenced this way.",
+      "$ref": "#/definitions/v1.VirtualMachineStateSource"
+     },
+     "volumeClaimTemplate": {
+      "description": "VolumeClaimTemplate is the template the controller uses to create PVCs it owns. It is used for the initial PVC when Source is unset, and for every new PVC the controller creates later for operations like live migration. The controller owns the PVC name via GenerateName, so volumeClaimTemplate.metadata.name must not be set. The referenced volume mode must be Filesystem.",
+      "$ref": "#/definitions/io.k8s.api.core.v1.PersistentVolumeClaimTemplate"
+     }
+    }
+   },
    "v1.VirtualMachineStatus": {
     "description": "VirtualMachineStatus represents the status returned by the controller to describe how the VirtualMachine is doing",
     "type": "object",
     "nullable": true,
     "properties": {
+     "backupInProgress": {
+      "description": "BackupInProgress is the name of the VirtualMachineBackup currently executing",
+      "type": "string"
+     },
      "changedBlockTracking": {
       "description": "ChangedBlockTracking represents the status of the changedBlockTracking",
       "$ref": "#/definitions/v1.ChangedBlockTrackingStatus"
@@ -20279,6 +20508,10 @@
        "default": {},
        "$ref": "#/definitions/v1.VirtualMachineStateChangeRequest"
       }
+     },
+     "virtualMachineStateVolume": {
+      "description": "VirtualMachineStateVolume tracks the live VirtualMachineState PVC (persistent UEFI, TPM and CBT state). It is the source of truth for the PVC name, which may differ from the referenced source after a migration. It is populated for both the declarative and the implicit paths.",
+      "$ref": "#/definitions/v1.VolumeStatus"
      },
      "volumeRequests": {
       "description": "VolumeRequests indicates a list of volumes add or remove from the VMI template and hotplug on an active running VMI.",
@@ -20368,7 +20601,7 @@
       "$ref": "#/definitions/v1.HostDisk"
      },
      "memoryDump": {
-      "description": "MemoryDump is attached to the virt launcher and is populated with a memory dump of the vmi",
+      "description": "MemoryDump is attached to the virt launcher and is populated with a memory dump of the vmi Deprecated: memory dumps are attached as utility volumes of type MemoryDump.",
       "$ref": "#/definitions/v1.MemoryDumpVolumeSource"
      },
      "name": {
@@ -20515,133 +20748,6 @@
      }
     }
    },
-   "v1alpha1.BackupCheckpoint": {
-    "type": "object",
-    "properties": {
-     "creationTime": {
-      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
-     },
-     "name": {
-      "type": "string"
-     },
-     "volumes": {
-      "description": "Volumes lists volumes included in the backup",
-      "type": "array",
-      "items": {
-       "default": {},
-       "$ref": "#/definitions/v1alpha1.BackupVolumeInfo"
-      },
-      "x-kubernetes-list-type": "atomic"
-     }
-    }
-   },
-   "v1alpha1.BackupLink": {
-    "description": "BackupLink contains a CA certificate and per-volume endpoints for one network path",
-    "type": "object",
-    "required": [
-     "cert"
-    ],
-    "properties": {
-     "cert": {
-      "description": "Cert is the CA certificate bundle for TLS verification. It may be empty for external links.",
-      "type": "string",
-      "default": ""
-     },
-     "volumes": {
-      "description": "Volumes lists the data and map endpoints for each backed-up volume",
-      "type": "array",
-      "items": {
-       "default": {},
-       "$ref": "#/definitions/v1alpha1.BackupVolumeLink"
-      },
-      "x-kubernetes-list-map-keys": [
-       "volumeName"
-      ],
-      "x-kubernetes-list-type": "map"
-     }
-    }
-   },
-   "v1alpha1.BackupLinks": {
-    "description": "BackupLinks contains internal and external links for accessing backup data in pull mode Internal links use in-cluster service DNS (ClusterIP), while external links use a Route or Ingress hostname via virt-exportproxy",
-    "type": "object",
-    "properties": {
-     "external": {
-      "description": "External contains endpoints reachable from outside the cluster",
-      "$ref": "#/definitions/v1alpha1.BackupLink"
-     },
-     "internal": {
-      "description": "Internal contains endpoints reachable from within the cluster",
-      "$ref": "#/definitions/v1alpha1.BackupLink"
-     }
-    }
-   },
-   "v1alpha1.BackupOptions": {
-    "description": "BackupOptions are options used to configure virtual machine backup job",
-    "type": "object",
-    "properties": {
-     "backupName": {
-      "type": "string"
-     },
-     "backupStartTime": {
-      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
-     },
-     "cmd": {
-      "type": "string"
-     },
-     "incremental": {
-      "type": "string"
-     },
-     "mode": {
-      "type": "string"
-     },
-     "skipQuiesce": {
-      "type": "boolean"
-     },
-     "targetPath": {
-      "type": "string"
-     }
-    }
-   },
-   "v1alpha1.BackupVolumeInfo": {
-    "description": "BackupVolumeInfo contains information about a volume included in a backup",
-    "type": "object",
-    "required": [
-     "volumeName"
-    ],
-    "properties": {
-     "volumeName": {
-      "description": "VolumeName is the volume name from VMI spec",
-      "type": "string",
-      "default": ""
-     }
-    }
-   },
-   "v1alpha1.BackupVolumeLink": {
-    "description": "BackupVolumeLink contains the data and map endpoint URLs for a single volume",
-    "type": "object",
-    "required": [
-     "volumeName",
-     "dataEndpoint",
-     "mapEndpoint"
-    ],
-    "properties": {
-     "dataEndpoint": {
-      "description": "DataEndpoint is the URL for reading backup data",
-      "type": "string",
-      "default": ""
-     },
-     "mapEndpoint": {
-      "description": "MapEndpoint is the URL for reading the changed block map",
-      "type": "string",
-      "default": ""
-     },
-     "volumeName": {
-      "description": "VolumeName identifies the volume these endpoints belong to",
-      "type": "string",
-      "default": ""
-     }
-    }
-   },
    "v1alpha1.MigrationPolicy": {
     "description": "MigrationPolicy holds migration policy (i.e. configurations) to apply to a VM or group of VMs",
     "type": "object",
@@ -20758,138 +20864,117 @@
      }
     }
    },
-   "v1alpha1.VirtualMachineBackup": {
-    "description": "VirtualMachineBackup defines the operation of backing up a VM",
+   "v1beta1.BackupLink": {
+    "description": "BackupLink contains a CA certificate and per-volume endpoints for one network path",
     "type": "object",
     "required": [
-     "spec"
+     "cert"
     ],
     "properties": {
-     "apiVersion": {
-      "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-      "type": "string"
+     "cert": {
+      "description": "Cert is the CA certificate bundle for TLS verification. It may be empty for external links.",
+      "type": "string",
+      "default": ""
      },
-     "kind": {
-      "description": "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-      "type": "string"
-     },
-     "metadata": {
-      "default": {},
-      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"
-     },
-     "spec": {
-      "default": {},
-      "$ref": "#/definitions/v1alpha1.VirtualMachineBackupSpec"
-     },
-     "status": {
-      "$ref": "#/definitions/v1alpha1.VirtualMachineBackupStatus"
-     }
-    }
-   },
-   "v1alpha1.VirtualMachineBackupList": {
-    "description": "VirtualMachineBackupList is a list of VirtualMachineBackup resources",
-    "type": "object",
-    "required": [
-     "metadata",
-     "items"
-    ],
-    "properties": {
-     "apiVersion": {
-      "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-      "type": "string"
-     },
-     "items": {
+     "volumes": {
+      "description": "Volumes lists the data and map endpoints for each backed-up volume",
       "type": "array",
       "items": {
        "default": {},
-       "$ref": "#/definitions/v1alpha1.VirtualMachineBackup"
+       "$ref": "#/definitions/v1beta1.BackupVolumeLink"
       },
-      "x-kubernetes-list-type": "atomic"
-     },
-     "kind": {
-      "description": "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-      "type": "string"
-     },
-     "metadata": {
-      "default": {},
-      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"
+      "x-kubernetes-list-map-keys": [
+       "volumeName"
+      ],
+      "x-kubernetes-list-type": "map"
      }
     }
    },
-   "v1alpha1.VirtualMachineBackupSpec": {
-    "description": "VirtualMachineBackupSpec is the spec for a VirtualMachineBackup resource",
+   "v1beta1.BackupLinks": {
+    "description": "BackupLinks contains internal and external links for accessing backup data in pull mode Internal links use in-cluster service DNS (ClusterIP), while external links use a Route or Ingress hostname via virt-exportproxy",
     "type": "object",
-    "required": [
-     "source"
-    ],
     "properties": {
-     "forceFullBackup": {
-      "description": "ForceFullBackup indicates that a full backup is desired",
-      "type": "boolean"
+     "external": {
+      "description": "External contains endpoints reachable from outside the cluster",
+      "$ref": "#/definitions/v1beta1.BackupLink"
      },
-     "mode": {
-      "description": "Mode specifies the way the backup output will be recieved",
+     "internal": {
+      "description": "Internal contains endpoints reachable from within the cluster",
+      "$ref": "#/definitions/v1beta1.BackupLink"
+     }
+    }
+   },
+   "v1beta1.BackupOptions": {
+    "description": "BackupOptions are options used to configure virtual machine backup job",
+    "type": "object",
+    "properties": {
+     "backupName": {
       "type": "string"
      },
-     "pvcName": {
-      "description": "PvcName required in push mode. Specifies the name of the PVC where the backup output will be stored",
+     "backupStartTime": {
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
+     },
+     "cmd": {
+      "type": "string"
+     },
+     "incremental": {
+      "type": "string"
+     },
+     "incrementalCreationTime": {
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
+     },
+     "mode": {
       "type": "string"
      },
      "skipQuiesce": {
-      "description": "SkipQuiesce indicates whether the VM's filesystem shoule not be quiesced before the backup",
       "type": "boolean"
      },
-     "source": {
-      "description": "Source specifies the backup source - either a VirtualMachine or a VirtualMachineBackupTracker. When Kind is VirtualMachine: performs a backup of the specified VM. When Kind is VirtualMachineBackupTracker: uses the tracker to get the source VM and the base checkpoint for incremental backup. The tracker will be updated with the new checkpoint after backup completion.",
-      "default": {},
-      "$ref": "#/definitions/io.k8s.api.core.v1.TypedLocalObjectReference"
-     },
-     "tokenSecretRef": {
-      "description": "TokenSecretRef is the name of the secret that will be used to pull the backup from an associated endpoint",
+     "targetPath": {
       "type": "string"
-     },
-     "ttlDuration": {
-      "description": "TtlDuration limits the lifetime of a pull mode backup and its export If this field is set, after this duration has passed from counting from CreationTimestamp, the backup is eligible to be automatically considered as complete. If this field is omitted, a reasonable default is applied.",
-      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Duration"
      }
     }
    },
-   "v1alpha1.VirtualMachineBackupStatus": {
-    "description": "VirtualMachineBackupStatus is the status for a VirtualMachineBackup resource",
+   "v1beta1.BackupVolumeInfo": {
+    "description": "BackupVolumeInfo contains information about a volume included in a backup",
     "type": "object",
-    "nullable": true,
+    "required": [
+     "volumeName"
+    ],
     "properties": {
-     "checkpointName": {
-      "description": "CheckpointName the name of the checkpoint created for the current backup",
-      "type": "string"
-     },
-     "conditions": {
-      "type": "array",
-      "items": {
-       "default": {},
-       "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
-      },
-      "x-kubernetes-list-map-keys": [
-       "type"
-      ],
-      "x-kubernetes-list-type": "map"
-     },
-     "includedVolumes": {
-      "description": "IncludedVolumes lists the volumes that were included in the backup",
-      "type": "array",
-      "items": {
-       "default": {},
-       "$ref": "#/definitions/v1alpha1.BackupVolumeInfo"
-      },
-      "x-kubernetes-list-type": "atomic"
-     },
-     "links": {
-      "description": "Links exposes internal (in-cluster) and external (Ingress/Route) endpoints for pull-mode backups, each with a CA certificate and per-volume URLs. Contains per-volume data and map endpoint URLs for each network path.",
-      "$ref": "#/definitions/v1alpha1.BackupLinks"
-     },
      "type": {
-      "description": "Type indicates if the backup was full or incremental",
+      "description": "Type is how the volume was backed up, either Full or Incremental",
       "type": "string"
+     },
+     "volumeName": {
+      "description": "VolumeName is the volume name from VMI spec",
+      "type": "string",
+      "default": ""
+     }
+    }
+   },
+   "v1beta1.BackupVolumeLink": {
+    "description": "BackupVolumeLink contains the data and map endpoint URLs for a single volume",
+    "type": "object",
+    "required": [
+     "volumeName",
+     "dataEndpoint",
+     "mapEndpoint"
+    ],
+    "properties": {
+     "dataEndpoint": {
+      "description": "DataEndpoint is the URL for reading backup data",
+      "type": "string",
+      "default": ""
+     },
+     "mapEndpoint": {
+      "description": "MapEndpoint is the URL for reading the changed block map",
+      "type": "string",
+      "default": ""
+     },
+     "volumeName": {
+      "description": "VolumeName identifies the volume these endpoints belong to",
+      "type": "string",
+      "default": ""
      }
     }
    },
@@ -21768,6 +21853,139 @@
       "description": "Status holds the current state of the controller and brief information about its associated VirtualMachineInstance",
       "default": {},
       "$ref": "#/definitions/v1.VirtualMachineStatus"
+     }
+    }
+   },
+   "v1beta1.VirtualMachineBackup": {
+    "description": "VirtualMachineBackup defines the operation of backing up a VM",
+    "type": "object",
+    "required": [
+     "spec"
+    ],
+    "properties": {
+     "apiVersion": {
+      "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+      "type": "string"
+     },
+     "kind": {
+      "description": "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+      "type": "string"
+     },
+     "metadata": {
+      "default": {},
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"
+     },
+     "spec": {
+      "default": {},
+      "$ref": "#/definitions/v1beta1.VirtualMachineBackupSpec"
+     },
+     "status": {
+      "$ref": "#/definitions/v1beta1.VirtualMachineBackupStatus"
+     }
+    }
+   },
+   "v1beta1.VirtualMachineBackupList": {
+    "description": "VirtualMachineBackupList is a list of VirtualMachineBackup resources",
+    "type": "object",
+    "required": [
+     "items"
+    ],
+    "properties": {
+     "apiVersion": {
+      "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+      "type": "string"
+     },
+     "items": {
+      "type": "array",
+      "items": {
+       "default": {},
+       "$ref": "#/definitions/v1beta1.VirtualMachineBackup"
+      }
+     },
+     "kind": {
+      "description": "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+      "type": "string"
+     },
+     "metadata": {
+      "default": {},
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"
+     }
+    }
+   },
+   "v1beta1.VirtualMachineBackupSpec": {
+    "description": "VirtualMachineBackupSpec is the spec for a VirtualMachineBackup resource",
+    "type": "object",
+    "required": [
+     "source"
+    ],
+    "properties": {
+     "forceFullBackup": {
+      "description": "ForceFullBackup indicates that a full backup is desired",
+      "type": "boolean"
+     },
+     "mode": {
+      "description": "Mode specifies the way the backup output will be received. Deleting an in-progress backup aborts it. A Pull backup deleted before its TTL expires is marked Complete; any other aborted backup is marked Failed.",
+      "type": "string"
+     },
+     "pvcName": {
+      "description": "PvcName required in push mode. Specifies the name of the PVC where the backup output will be stored",
+      "type": "string"
+     },
+     "skipQuiesce": {
+      "description": "SkipQuiesce indicates whether the VM's filesystem shoule not be quiesced before the backup",
+      "type": "boolean"
+     },
+     "source": {
+      "description": "Source specifies the backup source - either a VirtualMachine or a VirtualMachineBackupTracker. When Kind is VirtualMachine: performs a backup of the specified VM. When Kind is VirtualMachineBackupTracker: uses the tracker to get the source VM and the base checkpoint for incremental backup. The tracker will be updated with the new checkpoint after backup completion.",
+      "default": {},
+      "$ref": "#/definitions/io.k8s.api.core.v1.TypedLocalObjectReference"
+     },
+     "tokenSecretRef": {
+      "description": "TokenSecretRef is the name of the secret that will be used to pull the backup from an associated endpoint",
+      "type": "string"
+     },
+     "ttlDuration": {
+      "description": "TTLDuration limits the lifetime of a pull mode backup and its export, counting from CreationTimestamp. An in-progress backup that outlives it is aborted and marked Failed. When omitted, a reasonable default is applied.",
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Duration"
+     }
+    }
+   },
+   "v1beta1.VirtualMachineBackupStatus": {
+    "description": "VirtualMachineBackupStatus is the status for a VirtualMachineBackup resource",
+    "type": "object",
+    "nullable": true,
+    "properties": {
+     "checkpointName": {
+      "description": "CheckpointName the name of the checkpoint created for the current backup",
+      "type": "string"
+     },
+     "conditions": {
+      "type": "array",
+      "items": {
+       "default": {},
+       "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
+      },
+      "x-kubernetes-list-map-keys": [
+       "type"
+      ],
+      "x-kubernetes-list-type": "map"
+     },
+     "includedVolumes": {
+      "description": "IncludedVolumes lists the volumes that were included in the backup",
+      "type": "array",
+      "items": {
+       "default": {},
+       "$ref": "#/definitions/v1beta1.BackupVolumeInfo"
+      },
+      "x-kubernetes-list-type": "atomic"
+     },
+     "links": {
+      "description": "Links exposes internal (in-cluster) and external (Ingress/Route) endpoints for pull-mode backups, each with a CA certificate and per-volume URLs. Contains per-volume data and map endpoint URLs for each network path.",
+      "$ref": "#/definitions/v1beta1.BackupLinks"
+     },
+     "startTimestamp": {
+      "description": "StartTimestamp is the timestamp when the backup started",
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
      }
     }
    },
@@ -22861,6 +23079,10 @@
      "readyToUse": {
       "type": "boolean"
      },
+     "snapshotMode": {
+      "description": "SnapshotMode is the actual mode the snapshot is taken with",
+      "type": "string"
+     },
      "volumeSnapshotStatus": {
       "type": "array",
       "items": {
@@ -22913,6 +23135,14 @@
      "failureDeadline": {
       "description": "This time represents the number of seconds we permit the vm snapshot to take. In case we pass this deadline we mark this snapshot as failed. Defaults to DefaultFailureDeadline - 5min",
       "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Duration"
+     },
+     "overlayScratchSize": {
+      "description": "OverlayScratchSize overrides the size of the scratch volume holding the copy-on-write overlays for the duration of an External mode snapshot. When not set, the size is derived from FailureDeadline, capped by the size of the snapshotted disks. This field can only be set when SnapshotMode is External",
+      "$ref": "#/definitions/io.k8s.apimachinery.pkg.api.resource.Quantity"
+     },
+     "snapshotMode": {
+      "description": "SnapshotMode selects the flow used to snapshot a running VM. Only meaningful for online snapshots; offline snapshots are unaffected. External requires the ExternalVMSnapshot feature gate. Defaults to Direct",
+      "type": "string"
      },
      "source": {
       "default": {},

@@ -88,8 +88,14 @@ func resolveManifestsDir(pathToManifestsDir string) string {
 	return ""
 }
 
+// TestingInfrastructureManifestsDir returns the directory used by suite setup
+// and by tests that need to reapply the same testing infrastructure.
+func TestingInfrastructureManifestsDir() string {
+	return resolveManifestsDir(flags.TestingManifestPath)
+}
+
 func GetListOfManifests() []string {
-	pathToManifestsDir := resolveManifestsDir(flags.PathToTestingInfrastrucureManifests)
+	pathToManifestsDir := TestingInfrastructureManifestsDir()
 	if pathToManifestsDir == "" {
 		return nil
 	}
@@ -150,7 +156,7 @@ func ApplyRawManifest(object unstructured.Unstructured) error {
 	}
 	b, err := virtCli.CoreV1().RESTClient().Post().RequestURI(uri).Body(jsonbody).DoRaw(context.Background())
 	if err != nil {
-		fmt.Printf(fmt.Sprintf("ERROR: Can not apply %s\n, err: %#v", object, err))
+		fmt.Printf("ERROR: Can not apply %s\n, err: %#v", object, err)
 		return err
 	}
 	status := unstructured.Unstructured{}

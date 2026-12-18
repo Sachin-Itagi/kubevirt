@@ -21,6 +21,7 @@ package migration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -47,13 +48,12 @@ import (
 	"k8s.io/utils/trace"
 
 	"kubevirt.io/kubevirt/pkg/apimachinery/patch"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/tpm"
 	"kubevirt.io/kubevirt/pkg/util"
 
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	virtv1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/api/migrations/v1alpha1"
 	"kubevirt.io/client-go/kubecli"
@@ -66,6 +66,7 @@ import (
 	migrationsutil "kubevirt.io/kubevirt/pkg/util/migrations"
 	traceUtils "kubevirt.io/kubevirt/pkg/util/trace"
 	"kubevirt.io/kubevirt/pkg/virt-controller/services"
+	operatorutil "kubevirt.io/kubevirt/pkg/virt-operator/util"
 
 	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
 )
@@ -644,6 +645,13 @@ func (c *Controller) updateStatus(migration *virtv1.VirtualMachineInstanceMigrat
 		}
 		c.recorder.Eventf(migration, k8sv1.EventTypeWarning, controller.FailedMigrationReason, "Migration failed because target attachment pod shutdown during migration")
 		log.Log.Object(migration).Errorf("target attachment pod %s/%s shutdown during migration", attachmentPod.Namespace, attachmentPod.Name)
+	} else if errors.Is(syncError, services.ErrCPUsFromDRANotMigratable) {
+		err := c.failMigration(migrationCopy)
+		if err != nil {
+			return err
+		}
+		c.recorder.Eventf(migration, k8sv1.EventTypeWarning, controller.FailedMigrationReason, "Migration failed because %v", services.ErrCPUsFromDRANotMigratable)
+		log.Log.Object(migration).Reason(syncError).Error("Migration failed because the VMI's CPUs are provisioned through DRA")
 	} else {
 		err := c.processMigrationPhase(migration, migrationCopy, pod, attachmentPod, vmi, syncError)
 		if err != nil {
@@ -787,9 +795,7 @@ func (c *Controller) processMigrationPhase(
 			migrationCopy.Status.Phase = virtv1.MigrationPending
 		}
 	case virtv1.MigrationScheduling:
-		if conditionManager.HasCondition(migrationCopy, virtv1.VirtualMachineInstanceMigrationRejectedByResourceQuota) {
-			conditionManager.RemoveCondition(migrationCopy, virtv1.VirtualMachineInstanceMigrationRejectedByResourceQuota)
-		}
+		conditionManager.RemoveCondition(migrationCopy, virtv1.VirtualMachineInstanceMigrationRejectedByResourceQuota)
 		if migration.IsDecentralizedSource() {
 			if err := c.patchMigratedVolumesForDecentralizedMigration(vmi); err != nil {
 				return err
@@ -825,7 +831,7 @@ func (c *Controller) processMigrationPhase(
 			_, exists := pod.Annotations[virtv1.MigrationTargetReadyTimestamp]
 			if !exists && vmi.Status.MigrationState.TargetNodeDomainReadyTimestamp != nil {
 				if backendstorage.IsBackendStorageNeeded(vmi) {
-					err := backendstorage.MigrationHandoff(c.clientset, c.pvcStore, migration)
+					err := backendstorage.MigrationHandoff(c.clientset, c.pvcStore, migration, vmi)
 					if err != nil {
 						return err
 					}
@@ -935,6 +941,46 @@ func createDecentralizedMigrationPodAntiAffinity(templatePod *k8sv1.Pod, vmi *vi
 	)
 }
 
+// addRequiredNodeAffinityTerm ANDs req onto pod's required node affinity.
+func addRequiredNodeAffinityTerm(pod *k8sv1.Pod, req k8sv1.NodeSelectorRequirement) {
+	if pod.Spec.Affinity == nil {
+		pod.Spec.Affinity = &k8sv1.Affinity{}
+	}
+	if pod.Spec.Affinity.NodeAffinity == nil {
+		pod.Spec.Affinity.NodeAffinity = &k8sv1.NodeAffinity{}
+	}
+	nodeAffinity := pod.Spec.Affinity.NodeAffinity
+	if nodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		nodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &k8sv1.NodeSelector{}
+	}
+	nodeSelector := nodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	if len(nodeSelector.NodeSelectorTerms) == 0 {
+		nodeSelector.NodeSelectorTerms = []k8sv1.NodeSelectorTerm{{}}
+	}
+	// NodeSelectorTerms are ORed, so req must be ANDed onto every term.
+	for i := range nodeSelector.NodeSelectorTerms {
+		nodeSelector.NodeSelectorTerms[i].MatchExpressions = append(nodeSelector.NodeSelectorTerms[i].MatchExpressions, req)
+	}
+}
+
+// desiredVirtHandlerImageHash returns the fingerprint of the virt-handler
+// image the KubeVirt CR is currently rolling out to, or "" if unknown.
+//
+// Uses TargetDeploymentConfig, not ObservedDeploymentConfig: the latter
+// only updates once the rollout fully completes, which would make this a
+// no-op for the whole upgrade window it needs to cover.
+func (c *Controller) desiredVirtHandlerImageHash() (string, error) {
+	kv := c.clusterConfig.GetConfigFromKubeVirtCR()
+	if kv == nil || kv.Status.TargetDeploymentConfig == "" {
+		return "", nil
+	}
+	var deploymentConfig operatorutil.KubeVirtDeploymentConfig
+	if err := json.Unmarshal([]byte(kv.Status.TargetDeploymentConfig), &deploymentConfig); err != nil {
+		return "", fmt.Errorf("failed to unmarshal target deployment config: %v", err)
+	}
+	return util.ImageHashLabelValue(deploymentConfig.GetHandlerImage()), nil
+}
+
 func (c *Controller) createTargetPod(migration *virtv1.VirtualMachineInstanceMigration, vmi *virtv1.VirtualMachineInstance, sourcePod *k8sv1.Pod) error {
 	if !c.pvcExpectations.SatisfiedExpectations(controller.MigrationKey(migration)) {
 		// Give time to the PVC informer to update itself
@@ -944,7 +990,7 @@ func (c *Controller) createTargetPod(migration *virtv1.VirtualMachineInstanceMig
 
 	templatePod, err := c.templateService.RenderMigrationManifest(vmi, migration, sourcePod)
 	if err != nil {
-		return fmt.Errorf("failed to render launch manifest: %v", err)
+		return fmt.Errorf("failed to render launch manifest: %w", err)
 	}
 
 	if migration.IsDecentralizedTarget() {
@@ -999,6 +1045,29 @@ func (c *Controller) createTargetPod(migration *virtv1.VirtualMachineInstanceMig
 		vendorLabelKey = getCPUVendorLabelKey(sourceLabels)
 		if vendorLabelKey != "" {
 			templatePod.Spec.NodeSelector[vendorLabelKey] = "true"
+		}
+	}
+
+	// Don't migrate off a node running the desired virt-handler image onto
+	// one that isn't: virt-handlers on either side of a rollout may follow
+	// different migration rules. The reverse direction stays unrestricted.
+	if !migration.IsDecentralizedTarget() {
+		desiredHandlerHash, err := c.desiredVirtHandlerImageHash()
+		if err != nil {
+			return err
+		}
+		if desiredHandlerHash != "" {
+			sourceNode, err := c.getNodeForVMI(vmi)
+			if err != nil {
+				return err
+			}
+			if sourceNode.Labels[virtv1.VirtHandlerImageHashLabel] == desiredHandlerHash {
+				addRequiredNodeAffinityTerm(templatePod, k8sv1.NodeSelectorRequirement{
+					Key:      virtv1.VirtHandlerImageHashLabel,
+					Operator: k8sv1.NodeSelectorOpIn,
+					Values:   []string{desiredHandlerHash},
+				})
+			}
 		}
 	}
 
@@ -1103,7 +1172,7 @@ func (c *Controller) handleMigrationBackoff(key string, vmi *virtv1.VirtualMachi
 
 	if backoff > 0 {
 		log.Log.Object(vmi).Errorf("vmi in migration backoff, re-enqueueing after %v", backoff)
-		c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning), After: backoff}, key)
+		c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning), After: backoff}, key)
 		return migrationBackoffError
 	}
 	return nil
@@ -1576,9 +1645,7 @@ func (c *Controller) getCatchAllPendingTimeoutSeconds(migration *virtv1.VirtualM
 func (c *Controller) handleVMBackup(migration *virtv1.VirtualMachineInstanceMigration, vmi *virtv1.VirtualMachineInstance) (bool, error) {
 	conditionManager := controller.NewVirtualMachineInstanceMigrationConditionManager()
 	if !migrationsutil.IsBackupInProgress(vmi) {
-		if conditionManager.HasCondition(migration, virtv1.VirtualMachineInstanceMigrationBlockedByBackup) {
-			conditionManager.RemoveCondition(migration, virtv1.VirtualMachineInstanceMigrationBlockedByBackup)
-		}
+		conditionManager.RemoveCondition(migration, virtv1.VirtualMachineInstanceMigrationBlockedByBackup)
 		return false, nil
 	}
 
@@ -1704,7 +1771,7 @@ func (c *Controller) handleUtilityVolumes(migrationCopy *virtv1.VirtualMachineIn
 	}
 
 	delay := time.Second * time.Duration(utilityVolumesTimeout-secondsSpentWaiting)
-	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning), After: delay}, migrationKey)
+	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning), After: delay}, migrationKey)
 
 	return true, nil
 }
@@ -1738,7 +1805,7 @@ func (c *Controller) handlePendingPodTimeout(migration *virtv1.VirtualMachineIns
 		} else {
 			// Make sure we check this again after some time
 			delay := time.Second * time.Duration(unschedulableTimeout-secondsSpentPending)
-			c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning), After: delay}, migrationKey)
+			c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning), After: delay}, migrationKey)
 		}
 	}
 
@@ -1747,7 +1814,7 @@ func (c *Controller) handlePendingPodTimeout(migration *virtv1.VirtualMachineIns
 	} else {
 		// Make sure we check this again after some time
 		delay := time.Second * time.Duration(catchAllTimeout-secondsSpentPending)
-		c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning), After: delay}, migrationKey)
+		c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning), After: delay}, migrationKey)
 	}
 
 	return nil
@@ -2002,7 +2069,7 @@ func (c *Controller) enqueueMigration(obj any) {
 	}
 	// If the migration is running, it will default to the active priority.
 	if migration.Status.Phase == virtv1.MigrationRunning {
-		c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning)}, key)
+		c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning)}, key)
 	} else {
 		c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: migrationsutil.PriorityFromMigration(migration)}, key)
 	}
@@ -2066,7 +2133,7 @@ func (c *Controller) addPod(obj any) {
 	}
 	log.Log.V(4).Object(pod).Infof("Pod created for key %s", migrationKey)
 	c.podExpectations.CreationObserved(migrationKey)
-	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning)}, migrationKey)
+	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning)}, migrationKey)
 }
 
 // When a pod is updated, figure out what migration manages it and wake them
@@ -2111,7 +2178,7 @@ func (c *Controller) updatePod(old, cur any) {
 	if err != nil {
 		return
 	}
-	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning)}, migrationKey)
+	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning)}, migrationKey)
 }
 
 // When a resourceQuota is updated, figure out if there are pending migration in the namespace
@@ -2224,7 +2291,7 @@ func (c *Controller) addPVC(obj any) {
 	}
 	migrationKey := controller.NamespacedKey(pvc.Namespace, migrationName)
 	c.pvcExpectations.CreationObserved(migrationKey)
-	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: pointer.P(migrationsutil.QueuePriorityRunning)}, migrationKey)
+	c.Queue.AddWithOpts(priorityqueue.AddOpts{Priority: new(migrationsutil.QueuePriorityRunning)}, migrationKey)
 }
 
 type vmimCollection []*virtv1.VirtualMachineInstanceMigration

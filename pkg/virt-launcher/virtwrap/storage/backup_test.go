@@ -25,20 +25,20 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/onsi/gomega/types"
 	"go.uber.org/mock/gomock"
 	"libvirt.org/go/libvirt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 
+	"kubevirt.io/kubevirt/pkg/libvmi"
 	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/virt-launcher/metadata"
 	"kubevirt.io/kubevirt/pkg/virt-launcher/virtwrap/api"
@@ -58,6 +58,7 @@ var _ = Describe("Backup", func() {
 	)
 
 	const backupName = "test-backup"
+	runningBackupJob := &libvirt.DomainJobInfo{Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP, Type: libvirt.DOMAIN_JOB_UNBOUNDED}
 
 	BeforeEach(func() {
 		ctrl = gomock.NewController(GinkgoT())
@@ -177,6 +178,7 @@ var _ = Describe("Backup", func() {
 			mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
 			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML, nil)
 			mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(runningBackupJob, nil)
 			mockDomain.EXPECT().Free().Return(nil)
 
 			err := manager.BackupVirtualMachine(vmi, backupOptions)
@@ -190,33 +192,133 @@ var _ = Describe("Backup", func() {
 			Expect(newMetadata.Mode).To(Equal(string(backupv1.PushMode)))
 		})
 
-		It("incremental backup should store checkpoint name in metadata", func() {
-			backupOptions.Incremental = pointer.P("previous-checkpoint")
+		Context("incremental backup", func() {
+			const baseCheckpoint = "previous-checkpoint"
 
-			domainXML := `<domain type='kvm'>
+			var redefinedDisks [][]string
+
+			twoDiskDomainXML := `<domain type='kvm'>
 				<devices>
 					<disk type='file' device='disk'>
-						<driver name='qemu' type='qcow2'/>
-						<source file='/path/to/disk.qcow2'/>
+						<source file='/path/to/vda.qcow2'>
+							<dataStore>
+								<source file='/path/to/vda-backing.img'/>
+							</dataStore>
+						</source>
 						<target dev='vda' bus='virtio'/>
-						<alias name='ua-disk0'/>
+						<alias name='ua-rootdisk'/>
+					</disk>
+					<disk type='file' device='disk'>
+						<source file='/path/to/vdb.qcow2'>
+							<dataStore>
+								<source file='/path/to/vdb-backing.img'/>
+							</dataStore>
+						</source>
+						<target dev='vdb' bus='virtio'/>
+						<alias name='ua-datadisk'/>
 					</disk>
 				</devices>
 			</domain>`
 
-			mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
-			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML, nil)
-			mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			mockDomain.EXPECT().Free().Return(nil)
+			expectBaseRedefinition := func(withoutBitmap ...string) {
+				mockDomain.EXPECT().CreateCheckpointXML(gomock.Any(), libvirt.DOMAIN_CHECKPOINT_CREATE_REDEFINE|libvirt.DOMAIN_CHECKPOINT_CREATE_REDEFINE_VALIDATE).
+					DoAndReturn(func(checkpointXML string, _ libvirt.DomainCheckpointCreateFlags) (*libvirt.DomainCheckpoint, error) {
+						def := &api.DomainCheckpoint{}
+						Expect(xml.Unmarshal([]byte(checkpointXML), def)).To(Succeed())
+						Expect(def.Name).To(Equal(baseCheckpoint))
+						Expect(def.CreationTime).To(HaveValue(Equal(uint64(backupOptions.IncrementalCreationTime.Unix()))))
+						var disks []string
+						for _, d := range def.CheckpointDisks.Disks {
+							disks = append(disks, d.Name)
+						}
+						redefinedDisks = append(redefinedDisks, disks)
+						for _, d := range disks {
+							if slices.Contains(withoutBitmap, d) {
+								return nil, libvirt.Error{Code: libvirt.ERR_CHECKPOINT_INCONSISTENT}
+							}
+						}
+						return nil, nil
+					}).AnyTimes()
+			}
 
-			err := manager.BackupVirtualMachine(vmi, backupOptions)
-			Expect(err).ToNot(HaveOccurred())
+			captureBackupXML := func() *api.DomainBackup {
+				domainBackup := &api.DomainBackup{}
+				mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(backupXML, _ string, _ libvirt.DomainBackupBeginFlags) error {
+						return xml.Unmarshal([]byte(backupXML), domainBackup)
+					})
+				mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(runningBackupJob, nil)
+				return domainBackup
+			}
 
-			backupMetadata, exists := metadataCache.Backup.Load()
-			Expect(exists).To(BeTrue())
-			Expect(backupMetadata.CheckpointName).ToNot(BeEmpty())
-			Expect(backupMetadata.CheckpointName).To(ContainSubstring("test-backup"))
-			Expect(backupMetadata.Mode).To(Equal(string(backupv1.PushMode)))
+			BeforeEach(func() {
+				vmi.Spec = libvmi.New(
+					libvmi.WithPersistentVolumeClaim("rootdisk", "root-pvc"),
+					libvmi.WithPersistentVolumeClaim("datadisk", "data-pvc"),
+				).Spec
+				backupOptions.Incremental = pointer.P(baseCheckpoint)
+				backupOptions.IncrementalCreationTime = pointer.P(metav1.NewTime(time.Now().Add(-time.Hour)))
+				redefinedDisks = nil
+				mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
+				mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(twoDiskDomainXML, nil)
+				mockDomain.EXPECT().Free().Return(nil)
+			})
+
+			It("should redefine the base checkpoint and back up every disk against it", func() {
+				expectBaseRedefinition()
+				domainBackup := captureBackupXML()
+
+				Expect(manager.BackupVirtualMachine(vmi, backupOptions)).To(Succeed())
+
+				Expect(redefinedDisks).To(HaveExactElements([]string{"vda"}, []string{"vdb"}, []string{"vda", "vdb"}))
+				Expect(domainBackup.Incremental).To(HaveValue(Equal(baseCheckpoint)))
+				Expect(domainBackup.BackupDisks.Disks).To(HaveEach(HaveField("BackupMode", BeEmpty())))
+
+				backupMetadata, exists := metadataCache.Backup.Load()
+				Expect(exists).To(BeTrue())
+				Expect(backupMetadata.CheckpointName).To(ContainSubstring(backupName))
+				Expect(backupMetadata.Volumes).To(MatchJSON(`[
+					{"volumeName":"rootdisk","type":"Incremental"},
+					{"volumeName":"datadisk","type":"Incremental"}
+				]`))
+			})
+
+			It("should back up in full only the disks that lost the base bitmap", func() {
+				expectBaseRedefinition("vdb")
+				domainBackup := captureBackupXML()
+
+				Expect(manager.BackupVirtualMachine(vmi, backupOptions)).To(Succeed())
+
+				Expect(redefinedDisks).To(HaveExactElements([]string{"vda"}, []string{"vdb"}, []string{"vda"}))
+				Expect(domainBackup.Incremental).To(HaveValue(Equal(baseCheckpoint)))
+				Expect(domainBackup.BackupDisks.Disks).To(HaveExactElements(
+					HaveField("BackupMode", BeEmpty()),
+					HaveField("BackupMode", Equal("full")),
+				))
+
+				backupMetadata, _ := metadataCache.Backup.Load()
+				Expect(backupMetadata.Volumes).To(MatchJSON(`[
+					{"volumeName":"rootdisk","type":"Incremental"},
+					{"volumeName":"datadisk","type":"Full"}
+				]`))
+			})
+
+			It("should take a full backup when no disk kept the base bitmap", func() {
+				expectBaseRedefinition("vda", "vdb")
+				domainBackup := captureBackupXML()
+
+				Expect(manager.BackupVirtualMachine(vmi, backupOptions)).To(Succeed())
+
+				Expect(domainBackup.Incremental).To(BeNil())
+				Expect(domainBackup.BackupDisks.Disks).To(HaveEach(HaveField("BackupMode", Equal("full"))))
+			})
+
+			It("should fail without starting a backup when the base cannot be redefined", func() {
+				mockDomain.EXPECT().CreateCheckpointXML(gomock.Any(), gomock.Any()).
+					Return(nil, libvirt.Error{Code: libvirt.ERR_OPERATION_INVALID, Message: "domain is not running"})
+
+				Expect(manager.BackupVirtualMachine(vmi, backupOptions)).To(MatchError(ContainSubstring("domain is not running")))
+			})
 		})
 
 		It("should successfully initiate a pull mode backup", func() {
@@ -229,6 +331,7 @@ var _ = Describe("Backup", func() {
 			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML, nil)
 
 			mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(runningBackupJob, nil)
 			mockDomain.EXPECT().Free().Return(nil)
 
 			err := manager.BackupVirtualMachine(vmi, backupOptions)
@@ -245,6 +348,7 @@ var _ = Describe("Backup", func() {
 
 		BeforeEach(func() {
 			backupOptions.SkipQuiesce = false
+			vmi.Spec = libvmi.New(libvmi.WithPersistentVolumeClaim("disk0", "disk0-pvc")).Spec
 			domainXML = `<domain type='kvm'>
 				<devices>
 					<disk type='file' device='disk'>
@@ -268,6 +372,7 @@ var _ = Describe("Backup", func() {
 				mockDomain.EXPECT().FSFreeze(gomock.Any(), gomock.Any()).Return(nil)
 				mockDomain.EXPECT().Free().Return(nil)
 				mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(runningBackupJob, nil)
 				mockConn.EXPECT().QemuAgentCommand(gomock.Any(), gomock.Any()).Return(`{"return":"frozen"}`, nil)
 				mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
 				mockDomain.EXPECT().FSThaw(gomock.Any(), gomock.Any()).Return(nil)
@@ -286,6 +391,7 @@ var _ = Describe("Backup", func() {
 				Expect(backupMetadata.CheckpointName).To(ContainSubstring("test-backup"))
 				Expect(backupMetadata.Volumes).ToNot(BeEmpty())
 				Expect(backupMetadata.Volumes).To(ContainSubstring("disk0"))
+				Expect(backupMetadata.JobStarted).To(BeTrue())
 			})
 		})
 
@@ -298,6 +404,7 @@ var _ = Describe("Backup", func() {
 				mockDomain.EXPECT().FSFreeze(gomock.Any(), gomock.Any()).Return(fmt.Errorf("freeze error"))
 				mockDomain.EXPECT().Free().Return(nil)
 				mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(runningBackupJob, nil)
 				mockConn.EXPECT().QemuAgentCommand(gomock.Any(), gomock.Any()).Return(`{"return":"thawed"}`, nil)
 				mockDomain.EXPECT().Free().Return(nil)
 
@@ -319,6 +426,7 @@ var _ = Describe("Backup", func() {
 				mockDomain.EXPECT().FSFreeze(gomock.Any(), gomock.Any()).Return(nil)
 				mockDomain.EXPECT().Free().Return(nil)
 				mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(runningBackupJob, nil)
 				mockConn.EXPECT().QemuAgentCommand(gomock.Any(), gomock.Any()).Return(`{"return":"frozen"}`, nil)
 				mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
 				mockDomain.EXPECT().FSThaw(gomock.Any(), gomock.Any()).Return(fmt.Errorf("thaw error"))
@@ -369,11 +477,63 @@ var _ = Describe("Backup", func() {
 				mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML, nil)
 				// FSFreeze and FSThaw should NOT be called
 				mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(runningBackupJob, nil)
 				mockDomain.EXPECT().Free().Return(nil)
 
 				err := manager.BackupVirtualMachine(vmi, backupOptions)
 				Expect(err).ToNot(HaveOccurred())
 			})
+		})
+
+		It("should record the result of a job that ended before it was marked started", func() {
+			backupOptions.SkipQuiesce = true
+			mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
+			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML, nil)
+			mockDomain.EXPECT().BackupBegin(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(&libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_NONE}, nil)
+			mockDomain.EXPECT().GetJobStats(libvirt.DOMAIN_JOB_STATS_COMPLETED|libvirt.DOMAIN_JOB_STATS_KEEP_COMPLETED).Return(&libvirt.DomainJobInfo{
+				Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP,
+				Type:      libvirt.DOMAIN_JOB_COMPLETED,
+			}, nil)
+			mockDomain.EXPECT().Free().Return(nil)
+
+			Expect(manager.BackupVirtualMachine(vmi, backupOptions)).To(Succeed())
+
+			backupMetadata, exists := metadataCache.Backup.Load()
+			Expect(exists).To(BeTrue())
+			Expect(backupMetadata.Completed).To(BeTrue())
+			Expect(backupMetadata.Failed).To(BeFalse())
+		})
+	})
+
+	Describe("trackedDisks", func() {
+		trackedDisk := func(device, alias string) api.Disk {
+			return api.Disk{
+				Target: api.DiskTarget{Device: device},
+				Source: api.DiskSource{DataStore: &api.DataStore{}},
+				Alias:  api.NewUserDefinedAlias(alias),
+			}
+		}
+
+		It("should track only disks with an attached overlay whose volume is CBT-eligible", func() {
+			vmi.Spec = libvmi.New(
+				libvmi.WithPersistentVolumeClaim("rootdisk", "root-pvc"),
+				libvmi.WithPersistentVolumeClaim("pending", "pending-pvc"),
+				libvmi.WithCDRom("cdrom", v1.DiskBusSATA, "iso-pvc"),
+				libvmi.WithContainerDisk("containerdisk", "image"),
+			).Spec
+			pending := trackedDisk("vdb", "pending")
+			pending.Source.DataStore = nil
+
+			disks := []api.Disk{
+				trackedDisk("vda", "rootdisk"),
+				pending,
+				trackedDisk("sda", "cdrom"),
+				trackedDisk("vdc", "containerdisk"),
+				trackedDisk("vdd", "unknown"),
+			}
+
+			Expect(trackedDisks(vmi, disks)).To(Equal(sets.New("vda")))
 		})
 	})
 
@@ -393,7 +553,7 @@ var _ = Describe("Backup", func() {
 				},
 			}
 
-			domainBackup, domainCheckpoint, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath)
+			domainBackup, domainCheckpoint, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New("vda"), nil)
 
 			Expect(domainBackup).ToNot(BeNil())
 			Expect(domainBackup.Mode).To(Equal(string(backupv1.PushMode)))
@@ -428,7 +588,7 @@ var _ = Describe("Backup", func() {
 					Alias: api.NewUserDefinedAlias("disk0"),
 				},
 			}
-			domainBackup, domainCheckpoint, _ := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath)
+			domainBackup, domainCheckpoint, _ := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New("vda"), nil)
 
 			Expect(domainCheckpoint).ToNot(BeNil())
 			Expect(domainBackup).ToNot(BeNil())
@@ -448,7 +608,7 @@ var _ = Describe("Backup", func() {
 
 		})
 
-		It("should skip disks without DataStore", func() {
+		It("should not back up untracked disks", func() {
 			disks := []api.Disk{
 				{
 					Target: api.DiskTarget{
@@ -461,7 +621,7 @@ var _ = Describe("Backup", func() {
 				},
 			}
 
-			domainBackup, domainCheckpoint, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath)
+			domainBackup, domainCheckpoint, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New[string](), nil)
 
 			Expect(domainBackup.BackupDisks.Disks).To(HaveLen(1))
 			Expect(domainBackup.BackupDisks.Disks[0].Backup).To(Equal("no"))
@@ -480,27 +640,92 @@ var _ = Describe("Backup", func() {
 				},
 			}
 
-			domainBackup, _, _ := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath)
+			domainBackup, _, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New("vda"), nil)
 
 			Expect(domainBackup.Incremental).ToNot(BeNil())
 			Expect(*domainBackup.Incremental).To(Equal("previous-checkpoint"))
+			Expect(domainBackup.BackupDisks.Disks[0].BackupMode).To(BeEmpty())
+			Expect(volumesInfo).To(ConsistOf(
+				v1.VirtualMachineInstanceBackupVolumeInfo{VolumeName: "disk0", Type: string(backupv1.Incremental)},
+			))
 		})
 
-		It("should not set incremental field when Incremental is empty string", func() {
-			backupOptions.Incremental = pointer.P("")
+		It("should mark only the disks that lost their bitmap", func() {
+			backupOptions.Incremental = pointer.P("previous-checkpoint")
 
 			disks := []api.Disk{
 				{
 					Target: api.DiskTarget{Device: "vda"},
 					Source: api.DiskSource{DataStore: &api.DataStore{}},
-					Alias:  api.NewUserDefinedAlias("disk0"),
+					Alias:  api.NewUserDefinedAlias("rootdisk"),
+				},
+				{
+					Target: api.DiskTarget{Device: "vdb"},
+					Source: api.DiskSource{DataStore: &api.DataStore{}},
+					Alias:  api.NewUserDefinedAlias("datadisk"),
 				},
 			}
 
-			domainBackup, _, _ := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath)
+			domainBackup, _, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New("vda", "vdb"), sets.New("vdb"))
+
+			Expect(domainBackup.Incremental).ToNot(BeNil())
+			Expect(*domainBackup.Incremental).To(Equal("previous-checkpoint"))
+			Expect(domainBackup.BackupDisks.Disks[0].BackupMode).To(BeEmpty())
+			Expect(domainBackup.BackupDisks.Disks[1].BackupMode).To(Equal("full"))
+
+			Expect(volumesInfo).To(ConsistOf(
+				v1.VirtualMachineInstanceBackupVolumeInfo{VolumeName: "rootdisk", Type: string(backupv1.Incremental)},
+				v1.VirtualMachineInstanceBackupVolumeInfo{VolumeName: "datadisk", Type: string(backupv1.Full)},
+			))
+		})
+
+		It("should omit the incremental base when no disk kept its bitmap", func() {
+			backupOptions.Incremental = pointer.P("previous-checkpoint")
+
+			disks := []api.Disk{
+				{
+					Target: api.DiskTarget{Device: "vda"},
+					Source: api.DiskSource{DataStore: &api.DataStore{}},
+					Alias:  api.NewUserDefinedAlias("rootdisk"),
+				},
+			}
+
+			domainBackup, _, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New("vda"), sets.New("vda"))
 
 			Expect(domainBackup.Incremental).To(BeNil())
+			Expect(domainBackup.BackupDisks.Disks[0].BackupMode).To(Equal("full"))
+			Expect(volumesInfo).To(ConsistOf(
+				v1.VirtualMachineInstanceBackupVolumeInfo{VolumeName: "rootdisk", Type: string(backupv1.Full)},
+			))
 		})
+
+		It("should report every volume as full for a non-incremental backup", func() {
+			disks := []api.Disk{
+				{
+					Target: api.DiskTarget{Device: "vda"},
+					Source: api.DiskSource{DataStore: &api.DataStore{}},
+					Alias:  api.NewUserDefinedAlias("rootdisk"),
+				},
+			}
+
+			domainBackup, _, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New("vda"), nil)
+
+			Expect(domainBackup.Incremental).To(BeNil())
+			Expect(domainBackup.BackupDisks.Disks[0].BackupMode).To(BeEmpty())
+			Expect(volumesInfo).To(ConsistOf(
+				v1.VirtualMachineInstanceBackupVolumeInfo{VolumeName: "rootdisk", Type: string(backupv1.Full)},
+			))
+		})
+
+		DescribeTable("should decide whether a backup is incremental from its base checkpoint",
+			func(checkpoint *string, expected bool) {
+				backupOptions.Incremental = checkpoint
+				Expect(isIncrementalBackup(backupOptions)).To(Equal(expected))
+			},
+			Entry("no base checkpoint", nil, false),
+			Entry("base checkpoint with no name", pointer.P(""), false),
+			Entry("base checkpoint named", pointer.P("previous-checkpoint"), true),
+		)
 
 		It("should return volumes info for multiple disks with DataStore", func() {
 			disks := []api.Disk{
@@ -523,7 +748,7 @@ var _ = Describe("Backup", func() {
 				},
 			}
 
-			_, _, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath)
+			_, _, volumesInfo := generateDomainBackup(disks, backupOptions, tempDir, nbdSocketPath, sets.New("vda", "vdb"), nil)
 
 			Expect(volumesInfo).To(HaveLen(2))
 			Expect(volumesInfo[0].VolumeName).To(Equal("rootdisk"))
@@ -531,179 +756,96 @@ var _ = Describe("Backup", func() {
 		})
 	})
 
-	Describe("HandleBackupJobCompletedEvent", func() {
-		var (
-			mockDomain *cli.MockVirDomain
-			event      *libvirt.DomainEventJobCompleted
-		)
+	Describe("SyncBackupResult", func() {
+		const earlierWarning = "quiesce warning"
+		completedJobStatsFlags := libvirt.DOMAIN_JOB_STATS_COMPLETED | libvirt.DOMAIN_JOB_STATS_KEEP_COMPLETED
+		currentJobStatsFlags := libvirt.DomainGetJobStatsFlags(0)
 
 		BeforeEach(func() {
-			mockDomain = cli.NewMockVirDomain(ctrl)
-			event = &libvirt.DomainEventJobCompleted{
-				Info: libvirt.DomainJobInfo{
-					Type: libvirt.DOMAIN_JOB_COMPLETED,
-				},
-			}
-
-			// Initialize backup metadata
-			backupMetadata := api.BackupMetadata{
-				Name:           "test-backup",
+			metadataCache.Backup.Store(api.BackupMetadata{
+				Name:           backupName,
 				StartTimestamp: backupOptions.BackupStartTime,
-				SkipQuiesce:    false,
-			}
+				JobStarted:     true,
+				BackupMsg:      earlierWarning,
+			})
+		})
+
+		DescribeTable("should record the result of an ended backup job", func(completedJob libvirt.DomainJobInfo, expectFailed bool, expectMsg string) {
+			mockDomain.EXPECT().GetJobStats(currentJobStatsFlags).Return(&libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_NONE}, nil)
+			mockDomain.EXPECT().GetJobStats(completedJobStatsFlags).Return(&completedJob, nil)
+
+			SyncBackupResult(mockDomain, metadataCache)
+
+			backupMetadata, exists := metadataCache.Backup.Load()
+			Expect(exists).To(BeTrue())
+			Expect(backupMetadata.Completed).To(BeTrue())
+			Expect(backupMetadata.EndTimestamp).ToNot(BeNil())
+			Expect(backupMetadata.Failed).To(Equal(expectFailed))
+			Expect(backupMetadata.BackupMsg).To(Equal(expectMsg))
+		},
+			Entry("as succeeded, keeping an earlier warning, when the job completed",
+				libvirt.DomainJobInfo{Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP, Type: libvirt.DOMAIN_JOB_COMPLETED},
+				false, earlierWarning),
+			Entry("as failed with libvirt's error when the job failed",
+				libvirt.DomainJobInfo{Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP, Type: libvirt.DOMAIN_JOB_FAILED, ErrorMessageSet: true, ErrorMessage: "I/O error"},
+				true, backupJobFailedMsg+": I/O error"),
+			Entry("as failed when the job was cancelled",
+				libvirt.DomainJobInfo{Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP, Type: libvirt.DOMAIN_JOB_CANCELLED},
+				true, backupAbortedMsg),
+			Entry("as failed when libvirt no longer holds the result",
+				libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_NONE},
+				true, backupResultLostMsg),
+		)
+
+		It("should not record a result while the job is running", func() {
+			mockDomain.EXPECT().GetJobStats(currentJobStatsFlags).Return(&libvirt.DomainJobInfo{
+				Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP,
+				Type:      libvirt.DOMAIN_JOB_UNBOUNDED,
+			}, nil)
+
+			SyncBackupResult(mockDomain, metadataCache)
+
+			backupMetadata, _ := metadataCache.Backup.Load()
+			Expect(backupMetadata.Completed).To(BeFalse())
+		})
+
+		It("should not record a result when libvirt cannot be queried", func() {
+			mockDomain.EXPECT().GetJobStats(currentJobStatsFlags).Return(nil, libvirt.Error{Code: libvirt.ERR_INTERNAL_ERROR})
+
+			Expect(SyncBackupResult(mockDomain, metadataCache)).ToNot(Succeed())
+
+			backupMetadata, _ := metadataCache.Backup.Load()
+			Expect(backupMetadata.Completed).To(BeFalse())
+		})
+
+		It("should record a failure when the job ended and libvirt cannot be queried", func() {
+			mockDomain.EXPECT().GetJobStats(currentJobStatsFlags).Return(nil, libvirt.Error{Code: libvirt.ERR_INTERNAL_ERROR})
+
+			SyncEndedBackupResult(mockDomain, metadataCache)
+
+			backupMetadata, _ := metadataCache.Backup.Load()
+			Expect(backupMetadata.Completed).To(BeTrue())
+			Expect(backupMetadata.EndTimestamp).ToNot(BeNil())
+			Expect(backupMetadata.Failed).To(BeTrue())
+			Expect(backupMetadata.BackupMsg).To(ContainSubstring(backupResultLostMsg))
+		})
+
+		DescribeTable("should leave the metadata untouched without querying libvirt", func(backupMetadata api.BackupMetadata) {
 			metadataCache.Backup.Store(backupMetadata)
-		})
 
-		Context("when backup completes successfully", func() {
-			It("should update metadata with completion", func() {
-				mockDomain.EXPECT().GetJobStats(gomock.Any()).Return(&libvirt.DomainJobInfo{
-					Type: libvirt.DOMAIN_JOB_COMPLETED,
-				}, nil)
+			SyncBackupResult(mockDomain, metadataCache)
 
-				HandleBackupJobCompletedEvent(mockDomain, event, metadataCache)
+			got, exists := metadataCache.Backup.Load()
+			Expect(exists).To(BeTrue())
+			Expect(got).To(Equal(backupMetadata))
+		},
+			Entry("before the backup job started", api.BackupMetadata{Name: backupName}),
+			Entry("once the result is recorded", api.BackupMetadata{Name: backupName, JobStarted: true, Completed: true, Failed: true, BackupMsg: backupAbortedMsg}),
+		)
+	})
 
-				backupMetadata, exists := metadataCache.Backup.Load()
-				Expect(exists).To(BeTrue())
-				Expect(backupMetadata.Completed).To(BeTrue())
-				Expect(backupMetadata.EndTimestamp).ToNot(BeNil())
-			})
-		})
-
-		Context("when no backup metadata exists", func() {
-			It("should log warning and return", func() {
-				// Create fresh cache with no metadata
-				freshCache := metadata.NewCache()
-
-				// HandleBackupJobCompletedEvent should not call GetJobStats if metadata doesn't exist
-				HandleBackupJobCompletedEvent(mockDomain, event, freshCache)
-
-				// Should not panic and backup metadata should remain empty
-				backupMetadata, exists := freshCache.Backup.Load()
-				Expect(exists).To(BeFalse())
-				Expect(backupMetadata.Name).To(BeEmpty())
-			})
-		})
-
-		Context("when GetJobStats fails", func() {
-			It("should still complete the backup", func() {
-				mockDomain.EXPECT().GetJobStats(gomock.Any()).Return(nil, fmt.Errorf("stats error"))
-
-				HandleBackupJobCompletedEvent(mockDomain, event, metadataCache)
-
-				backupMetadata, exists := metadataCache.Backup.Load()
-				Expect(exists).To(BeTrue())
-				Expect(backupMetadata.Completed).To(BeTrue())
-			})
-		})
-
-		Context("when domain is nil", func() {
-			It("should still complete the backup", func() {
-				HandleBackupJobCompletedEvent(nil, event, metadataCache)
-
-				backupMetadata, exists := metadataCache.Backup.Load()
-				Expect(exists).To(BeTrue())
-				Expect(backupMetadata.Completed).To(BeTrue())
-			})
-		})
-
-		Context("backup failure handling", func() {
-			DescribeTable("should update the metadata correctly for backup failures", func(domainJobInfo libvirt.DomainJobInfo, message string) {
-				metadataCache.Backup.WithSafeBlock(func(backupMetadata *api.BackupMetadata, _ bool) {
-					backupMetadata.Mode = string(backupv1.PushMode)
-				})
-				event.Info = domainJobInfo
-				mockDomain.EXPECT().GetJobStats(gomock.Any()).Return(&domainJobInfo, nil)
-
-				HandleBackupJobCompletedEvent(mockDomain, event, metadataCache)
-
-				backupMetadata, exists := metadataCache.Backup.Load()
-				Expect(exists).To(BeTrue())
-				Expect(backupMetadata.Completed).To(BeTrue())
-				Expect(backupMetadata.Failed).To(BeTrue())
-				Expect(backupMetadata.BackupMsg).To(Equal(message))
-			},
-				Entry("with cancellation for a Push mode backup", libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_CANCELLED}, "backup aborted"),
-				Entry("with failure and error message", libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_FAILED, ErrorMessageSet: true, ErrorMessage: "failure"}, "failure"),
-				Entry("with failure and no error message", libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_FAILED}, "unknown failure reason"),
-				Entry("with an unknown job completion type", libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_BOUNDED}, fmt.Sprintf("unexpected job completion type: %d", libvirt.DOMAIN_JOB_BOUNDED)),
-			)
-		})
-
-		Context("pull mode completion handling", func() {
-			DescribeTable("should update the metadata correctly for pull mode backups", func(domainJobInfo libvirt.DomainJobInfo, expectFailed bool, expectedMsg string) {
-				metadataCache.Backup.WithSafeBlock(func(backupMetadata *api.BackupMetadata, _ bool) {
-					backupMetadata.Mode = string(backupv1.PullMode)
-				})
-
-				event.Info = domainJobInfo
-				mockDomain.EXPECT().GetJobStats(gomock.Any()).Return(&domainJobInfo, nil)
-
-				HandleBackupJobCompletedEvent(mockDomain, event, metadataCache)
-
-				backupMetadata, exists := metadataCache.Backup.Load()
-				Expect(exists).To(BeTrue())
-				Expect(backupMetadata.Completed).To(BeTrue())
-				Expect(backupMetadata.Failed).To(Equal(expectFailed))
-				Expect(backupMetadata.BackupMsg).To(Equal(expectedMsg))
-			},
-				Entry("should succeed on cancellation and deliberately drop the libvirt error message",
-					libvirt.DomainJobInfo{
-						Type:            libvirt.DOMAIN_JOB_CANCELLED,
-						ErrorMessageSet: true,
-						ErrorMessage:    operationCanceledMsg,
-					},
-					false,
-					"",
-				),
-				Entry("should record failure and retain the error message on true failure",
-					libvirt.DomainJobInfo{
-						Type:            libvirt.DOMAIN_JOB_FAILED,
-						ErrorMessageSet: true,
-						ErrorMessage:    "test error",
-					},
-					true,
-					"test error",
-				),
-			)
-		})
-
+	Describe("AbortVirtualMachineBackup", func() {
 		Context("abort backup", func() {
-			DescribeTable("should successfully abort an ongoing backup and update the status",
-				func(backupMode backupv1.BackupMode, failed types.GomegaMatcher) {
-					backupMetadata := api.BackupMetadata{
-						Name:           backupOptions.BackupName,
-						Mode:           string(backupMode),
-						StartTimestamp: backupOptions.BackupStartTime,
-					}
-					metadataCache.Backup.Store(backupMetadata)
-
-					validJob := &libvirt.DomainJobInfo{
-						Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP,
-						Type:      libvirt.DOMAIN_JOB_UNBOUNDED,
-					}
-					mockConn.EXPECT().LookupDomainByName(gomock.Any()).MaxTimes(1).Return(mockDomain, nil)
-					mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(validJob, nil)
-					mockDomain.EXPECT().AbortJob().Return(nil)
-					mockDomain.EXPECT().Free().MaxTimes(1).Return(nil)
-
-					Expect(manager.AbortVirtualMachineBackup(vmi, backupOptions)).To(Succeed())
-
-					event := &libvirt.DomainEventJobCompleted{}
-					mockDomain.EXPECT().GetJobStats(gomock.Any()).Return(&libvirt.DomainJobInfo{
-						Type: libvirt.DOMAIN_JOB_CANCELLED,
-					}, nil)
-
-					HandleBackupJobCompletedEvent(mockDomain, event, metadataCache)
-
-					newMetadata, exists := metadataCache.Backup.Load()
-					Expect(exists).To(BeTrue())
-					Expect(newMetadata.Failed).To(failed)
-
-				},
-				Entry("marking the backup as failed for push mode", backupv1.PushMode, BeTrue()),
-				Entry("not marking the backup as failed for pull mode", backupv1.PullMode, BeFalse()),
-			)
-
 			DescribeTable("should fail to abort a backup that is not associated with the domain", func(name string, timestamp metav1.Time) {
 				backupMetadata := api.BackupMetadata{
 					Name:           name,
@@ -813,7 +955,47 @@ var _ = Describe("Backup", func() {
 			},
 				Entry("with wrong job operation", libvirt.DOMAIN_JOB_OPERATION_MIGRATION_IN, libvirt.DOMAIN_JOB_UNBOUNDED),
 				Entry("with wrong job type", libvirt.DOMAIN_JOB_OPERATION_BACKUP, libvirt.DOMAIN_JOB_BOUNDED),
+				Entry("with no job before the backup job started", libvirt.DomainJobOperationType(0), libvirt.DOMAIN_JOB_NONE),
 			)
+
+			Context("when the backup job already ended", func() {
+				noJob := &libvirt.DomainJobInfo{Type: libvirt.DOMAIN_JOB_NONE}
+
+				BeforeEach(func() {
+					metadataCache.Backup.Store(api.BackupMetadata{
+						Name:           backupOptions.BackupName,
+						StartTimestamp: backupOptions.BackupStartTime,
+						JobStarted:     true,
+					})
+					mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
+					mockDomain.EXPECT().Free().MaxTimes(1).Return(nil)
+				})
+
+				It("should record its result instead of aborting", func() {
+					mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(noJob, nil).Times(2)
+					mockDomain.EXPECT().GetJobStats(libvirt.DOMAIN_JOB_STATS_COMPLETED|libvirt.DOMAIN_JOB_STATS_KEEP_COMPLETED).Return(&libvirt.DomainJobInfo{
+						Operation: libvirt.DOMAIN_JOB_OPERATION_BACKUP,
+						Type:      libvirt.DOMAIN_JOB_COMPLETED,
+					}, nil)
+
+					Expect(manager.AbortVirtualMachineBackup(vmi, backupOptions)).To(Succeed())
+
+					md, _ := metadataCache.Backup.Load()
+					Expect(md.Completed).To(BeTrue())
+					Expect(md.Failed).To(BeFalse())
+				})
+
+				It("should return an error when its result cannot be read", func() {
+					queryError := libvirt.Error{Code: libvirt.ERR_INTERNAL_ERROR}
+					mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(noJob, nil)
+					mockDomain.EXPECT().GetJobStats(libvirt.DomainGetJobStatsFlags(0)).Return(nil, queryError)
+
+					Expect(manager.AbortVirtualMachineBackup(vmi, backupOptions)).To(MatchError(ContainSubstring(queryError.Error())))
+
+					md, _ := metadataCache.Backup.Load()
+					Expect(md.Completed).To(BeFalse())
+				})
+			})
 
 			It("should return an error when the abort job call fails", func() {
 				backupMetadata := api.BackupMetadata{
@@ -925,144 +1107,6 @@ var _ = Describe("Backup", func() {
 				_, err = os.Stat(backupPath)
 				Expect(os.IsNotExist(err)).To(BeTrue())
 			})
-		})
-	})
-
-	Describe("RedefineCheckpoint", func() {
-		const (
-			checkpointName = "checkpoint-1"
-			vdaOverlay     = "/var/run/kubevirt-private/vmi-disks/disk1/disk.qcow2"
-			vdbOverlay     = "/var/run/kubevirt-private/vmi-disks/disk2/disk.qcow2"
-		)
-
-		var (
-			checkpoint     *backupv1.BackupCheckpoint
-			redefinedDisks [][]string
-		)
-
-		dataStoreDisk := func(dev, overlay string) string {
-			return fmt.Sprintf(`<disk type="file" device="disk">
-				<source file=%q>
-					<dataStore>
-						<source file="/var/lib/kubevirt/disks/%s-backing.img"/>
-					</dataStore>
-				</source>
-				<target dev=%q/>
-			</disk>`, overlay, dev, dev)
-		}
-
-		domainXML := func(disks ...string) string {
-			return "<domain><devices>" + strings.Join(disks, "") + "</devices></domain>"
-		}
-
-		bitmapInvalidErr := libvirt.Error{
-			Code:    libvirt.ERR_CHECKPOINT_INCONSISTENT,
-			Message: "checkpoint inconsistent: missing or broken bitmap",
-		}
-
-		expectRedefine := func(times int, withoutBitmap ...string) {
-			mockDomain.EXPECT().CreateCheckpointXML(gomock.Any(), libvirt.DOMAIN_CHECKPOINT_CREATE_REDEFINE|libvirt.DOMAIN_CHECKPOINT_CREATE_REDEFINE_VALIDATE).
-				Times(times).
-				DoAndReturn(func(checkpointXML string, _ libvirt.DomainCheckpointCreateFlags) (*libvirt.DomainCheckpoint, error) {
-					def := &api.DomainCheckpoint{}
-					Expect(xml.Unmarshal([]byte(checkpointXML), def)).To(Succeed())
-					Expect(def.Name).To(Equal(checkpointName))
-					Expect(def.CreationTime).ToNot(BeNil())
-					var disks []string
-					for _, d := range def.CheckpointDisks.Disks {
-						Expect(d.Checkpoint).To(Equal("bitmap"))
-						disks = append(disks, d.Name)
-					}
-					redefinedDisks = append(redefinedDisks, disks)
-					for _, d := range disks {
-						if slices.Contains(withoutBitmap, d) {
-							return nil, bitmapInvalidErr
-						}
-					}
-					return nil, nil
-				})
-		}
-
-		BeforeEach(func() {
-			checkpoint = &backupv1.BackupCheckpoint{
-				Name:         checkpointName,
-				CreationTime: pointer.P(metav1.Now()),
-			}
-			redefinedDisks = nil
-			mockConn.EXPECT().LookupDomainByName(gomock.Any()).Return(mockDomain, nil)
-			mockDomain.EXPECT().Free().Return(nil)
-		})
-
-		It("should probe each disk with a datastore and redefine with all of them", func() {
-			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML(
-				dataStoreDisk("vda", vdaOverlay),
-				`<disk type="file" device="cdrom"><source file="/var/run/kubevirt-private/cdrom/cd.iso"/><target dev="sda"/></disk>`,
-				dataStoreDisk("vdb", vdbOverlay),
-			), nil)
-			expectRedefine(3)
-
-			checkpointInvalid, err := manager.RedefineCheckpoint(vmi, checkpoint)
-
-			Expect(err).ToNot(HaveOccurred())
-			Expect(checkpointInvalid).To(BeFalse())
-			Expect(redefinedDisks).To(Equal([][]string{{"vda"}, {"vdb"}, {"vda", "vdb"}}))
-		})
-
-		It("should redefine only with the disks whose bitmap is usable", func() {
-			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML(
-				dataStoreDisk("vda", vdaOverlay),
-				dataStoreDisk("vdb", vdbOverlay),
-			), nil)
-			expectRedefine(3, "vda")
-
-			checkpointInvalid, err := manager.RedefineCheckpoint(vmi, checkpoint)
-
-			Expect(err).ToNot(HaveOccurred())
-			Expect(checkpointInvalid).To(BeFalse())
-			Expect(redefinedDisks).To(Equal([][]string{{"vda"}, {"vdb"}, {"vdb"}}))
-		})
-
-		It("should report the checkpoint invalid when no disk has a usable bitmap", func() {
-			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML(
-				dataStoreDisk("vda", vdaOverlay),
-				dataStoreDisk("vdb", vdbOverlay),
-			), nil)
-			expectRedefine(2, "vda", "vdb")
-
-			checkpointInvalid, err := manager.RedefineCheckpoint(vmi, checkpoint)
-
-			Expect(err).To(MatchError(ContainSubstring("no disks found with checkpoint bitmap")))
-			Expect(checkpointInvalid).To(BeTrue())
-			Expect(redefinedDisks).To(Equal([][]string{{"vda"}, {"vdb"}}))
-		})
-
-		It("should not treat a probe failure unrelated to the bitmap as a missing bitmap", func() {
-			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML(
-				dataStoreDisk("vda", vdaOverlay),
-				dataStoreDisk("vdb", vdbOverlay),
-			), nil)
-			mockDomain.EXPECT().CreateCheckpointXML(gomock.Any(), gomock.Any()).
-				Return(nil, libvirt.Error{Code: libvirt.ERR_OPERATION_INVALID, Message: "domain is not running"})
-
-			checkpointInvalid, err := manager.RedefineCheckpoint(vmi, checkpoint)
-
-			Expect(err).To(MatchError(ContainSubstring("domain is not running")))
-			Expect(checkpointInvalid).To(BeFalse())
-		})
-
-		It("should report the checkpoint invalid when the final redefinition finds a broken bitmap", func() {
-			mockDomain.EXPECT().GetXMLDesc(gomock.Any()).Return(domainXML(
-				dataStoreDisk("vda", vdaOverlay),
-			), nil)
-			gomock.InOrder(
-				mockDomain.EXPECT().CreateCheckpointXML(gomock.Any(), gomock.Any()).Return(nil, nil),
-				mockDomain.EXPECT().CreateCheckpointXML(gomock.Any(), gomock.Any()).Return(nil, bitmapInvalidErr),
-			)
-
-			checkpointInvalid, err := manager.RedefineCheckpoint(vmi, checkpoint)
-
-			Expect(err).To(HaveOccurred())
-			Expect(checkpointInvalid).To(BeTrue())
 		})
 	})
 })

@@ -16,8 +16,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	v1 "kubevirt.io/api/core/v1"
 
@@ -53,10 +51,8 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 	Context("when the VMI has no GPUs with DRA", func() {
 		It("should return an empty slice without error", func() {
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "testvmi",
-					Namespace: "default",
-				},
+				Name:      "testvmi",
+				Namespace: "default",
 				Spec: v1.VirtualMachineInstanceSpec{
 					Domain: v1.DomainSpec{},
 				},
@@ -73,13 +69,9 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			pciAddr := "0000:02:00.0"
 
 			createMetadataFile("claim1", "req1", "gpu.example.com", &metadata.DeviceMetadata{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "DeviceMetadata",
-					APIVersion: metadata.APIVersionV1Alpha1,
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "claim1",
-				},
+				Kind:       "DeviceMetadata",
+				APIVersion: metadata.APIVersionV1Alpha1,
+				Name:       "claim1",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -94,14 +86,12 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			})
 
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "testvmi",
-					Namespace: "default",
-				},
+				Name:      "testvmi",
+				Namespace: "default",
 				Spec: v1.VirtualMachineInstanceSpec{
 					ResourceClaims: []v1.VirtualMachineInstanceResourceClaim{{
 						Name:              "claim1",
-						ResourceClaimName: ptr.To("claim1"),
+						ResourceClaimName: new("claim1"),
 					}},
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{
@@ -124,6 +114,7 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			dev := hostDevices[0]
 			Expect(dev.Type).To(Equal(api.HostDevicePCI))
 			Expect(dev.Managed).To(Equal("no"))
+			Expect(dev.Mode).To(Equal("subsystem"))
 			Expect(dev.Alias).ToNot(BeNil())
 			Expect(dev.Alias.GetName()).To(Equal(AliasPrefix + "gpu1"))
 			Expect(dev.Source.Address).ToNot(BeNil())
@@ -136,13 +127,9 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			uuid := "123e4567-e89b-12d3-a456-426614174000"
 
 			createMetadataFile("claim1", "req1", "gpu.example.com", &metadata.DeviceMetadata{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "DeviceMetadata",
-					APIVersion: metadata.APIVersionV1Alpha1,
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "claim1",
-				},
+				Kind:       "DeviceMetadata",
+				APIVersion: metadata.APIVersionV1Alpha1,
+				Name:       "claim1",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -157,14 +144,12 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			})
 
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "testvmi",
-					Namespace: "default",
-				},
+				Name:      "testvmi",
+				Namespace: "default",
 				Spec: v1.VirtualMachineInstanceSpec{
 					ResourceClaims: []v1.VirtualMachineInstanceResourceClaim{{
 						Name:              "claim1",
-						ResourceClaimName: ptr.To("claim1"),
+						ResourceClaimName: new("claim1"),
 					}},
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{
@@ -200,13 +185,9 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			mdevUUID := "abcd1234-e89b-12d3-a456-426614174000"
 
 			createMetadataFile("claim1", "req1", "gpu.example.com", &metadata.DeviceMetadata{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "DeviceMetadata",
-					APIVersion: metadata.APIVersionV1Alpha1,
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "claim1",
-				},
+				Kind:       "DeviceMetadata",
+				APIVersion: metadata.APIVersionV1Alpha1,
+				Name:       "claim1",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -222,14 +203,12 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			})
 
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "testvmi",
-					Namespace: "default",
-				},
+				Name:      "testvmi",
+				Namespace: "default",
 				Spec: v1.VirtualMachineInstanceSpec{
 					ResourceClaims: []v1.VirtualMachineInstanceResourceClaim{{
 						Name:              "claim1",
-						ResourceClaimName: ptr.To("claim1"),
+						ResourceClaimName: new("claim1"),
 					}},
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{
@@ -265,13 +244,9 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			mdevUUID := "deadbeef-e89b-12d3-a456-426614174000"
 
 			createMetadataFile("pgpu-claim", "gpu", "gpu.example.com", &metadata.DeviceMetadata{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "DeviceMetadata",
-					APIVersion: metadata.APIVersionV1Alpha1,
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "pgpu-claim",
-				},
+				Kind:       "DeviceMetadata",
+				APIVersion: metadata.APIVersionV1Alpha1,
+				Name:       "pgpu-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "gpu",
 					Devices: []metadata.Device{{
@@ -286,13 +261,9 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			})
 
 			createMetadataFile("vgpu-claim", "vgpu", "gpu.example.com", &metadata.DeviceMetadata{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "DeviceMetadata",
-					APIVersion: metadata.APIVersionV1Alpha1,
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "vgpu-claim",
-				},
+				Kind:       "DeviceMetadata",
+				APIVersion: metadata.APIVersionV1Alpha1,
+				Name:       "vgpu-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "vgpu",
 					Devices: []metadata.Device{{
@@ -308,14 +279,12 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			})
 
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "testvmi",
-					Namespace: "default",
-				},
+				Name:      "testvmi",
+				Namespace: "default",
 				Spec: v1.VirtualMachineInstanceSpec{
 					ResourceClaims: []v1.VirtualMachineInstanceResourceClaim{
-						{Name: "pgpu", ResourceClaimName: ptr.To("pgpu-claim")},
-						{Name: "vgpu", ResourceClaimName: ptr.To("vgpu-claim")},
+						{Name: "pgpu", ResourceClaimName: new("pgpu-claim")},
+						{Name: "vgpu", ResourceClaimName: new("vgpu-claim")},
 					},
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{
@@ -357,10 +326,12 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			Expect(pciDev).ToNot(BeNil(), "expected a PCI host device for the pGPU")
 			Expect(pciDev.Alias.GetName()).To(Equal(AliasPrefix + "pgpu0"))
 			Expect(pciDev.Managed).To(Equal("no"))
+			Expect(pciDev.Mode).To(Equal("subsystem"))
 
 			Expect(mdevDev).ToNot(BeNil(), "expected an mdev host device for the vGPU")
 			Expect(mdevDev.Alias.GetName()).To(Equal(AliasPrefix + "vgpu0"))
 			Expect(mdevDev.Source.Address.UUID).To(Equal(mdevUUID))
+			Expect(mdevDev.Mode).To(Equal("subsystem"))
 		})
 	})
 
@@ -368,13 +339,9 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 		It("should return an error when metadata is missing for a DRA GPU", func() {
 			pciAddr := "0000:02:00.0"
 			createMetadataFile("claim1", "req1", "gpu.example.com", &metadata.DeviceMetadata{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "DeviceMetadata",
-					APIVersion: metadata.APIVersionV1Alpha1,
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "claim1",
-				},
+				Kind:       "DeviceMetadata",
+				APIVersion: metadata.APIVersionV1Alpha1,
+				Name:       "claim1",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -389,14 +356,12 @@ var _ = Describe("CreateDRAGPUHostDevices", func() {
 			})
 
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "testvmi",
-					Namespace: "default",
-				},
+				Name:      "testvmi",
+				Namespace: "default",
 				Spec: v1.VirtualMachineInstanceSpec{
 					ResourceClaims: []v1.VirtualMachineInstanceResourceClaim{
-						{Name: "claim1", ResourceClaimName: ptr.To("claim1")},
-						{Name: "claim2", ResourceClaimName: ptr.To("claim2")},
+						{Name: "claim1", ResourceClaimName: new("claim1")},
+						{Name: "claim2", ResourceClaimName: new("claim2")},
 					},
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{

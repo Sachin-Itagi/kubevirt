@@ -40,7 +40,7 @@ import (
 	"k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	virtv1 "kubevirt.io/api/core/v1"
 	exportv1 "kubevirt.io/api/export/v1"
 	instancetypev1beta1 "kubevirt.io/api/instancetype/v1beta1"
@@ -52,6 +52,7 @@ import (
 	"kubevirt.io/kubevirt/pkg/certificates/bootstrap"
 	virtcontroller "kubevirt.io/kubevirt/pkg/controller"
 	"kubevirt.io/kubevirt/pkg/pointer"
+	backendstorage "kubevirt.io/kubevirt/pkg/storage/backend-storage"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	"kubevirt.io/kubevirt/pkg/virt-controller/services"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/components"
@@ -250,6 +251,10 @@ var _ = Describe("VMSnapshot source", func() {
 						PersistentVolumeClaim: snapshotv1.PersistentVolumeClaim{
 							ObjectMeta: metav1.ObjectMeta{
 								Name: "test-snapshot",
+								Labels: map[string]string{
+									backendstorage.PVCPrefix:         "test-vm",
+									backendstorage.VMStateOwnerLabel: "test-vm-uid",
+								},
 							},
 							Spec: k8sv1.PersistentVolumeClaimSpec{
 								Resources: k8sv1.VolumeResourceRequirements{
@@ -473,6 +478,8 @@ var _ = Describe("VMSnapshot source", func() {
 				Kind:     "VolumeSnapshot",
 				Name:     testVolumesnapshotName,
 			}))
+			Expect(pvc.Labels).NotTo(HaveKey(backendstorage.PVCPrefix))
+			Expect(pvc.Labels).NotTo(HaveKey(backendstorage.VMStateOwnerLabel))
 			By("Ensuring the PVC is owned by the vmExport")
 			Expect(pvc.OwnerReferences).To(HaveLen(1))
 			Expect(pvc.OwnerReferences[0]).To(Equal(metav1.OwnerReference{
@@ -536,6 +543,19 @@ var _ = Describe("VMSnapshot source", func() {
 		retry, err := controller.updateVMExport(testVMExport)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(retry).To(BeEquivalentTo(0))
+	})
+
+	It("Should collect the volume name of every restored PVC", func() {
+		pvcInformer.GetStore().Add(createRestoredPVC("test-test-snapshot"))
+		vmSnapshotContentInformer.GetStore().Add(createTestVMSnapshotContent("snapshot-content"))
+
+		volumesToExport, _, err := controller.restoreSourceVolumesFromVMSnapshot(createSnapshotVMExport(), createTestVMSnapshot(true))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(volumesToExport).To(HaveLen(1))
+		// The restored PVC matches no claim of the VM, only the volume backup
+		// knows the name of the volume.
+		Expect(volumesToExport[0].pvc.Name).To(Equal("test-test-snapshot"))
+		Expect(volumesToExport[0].volumeName).To(Equal("test-volume"))
 	})
 
 	It("Should stay pending when two volume backups restore to the same PVC", func() {
@@ -729,6 +749,32 @@ var _ = Describe("VMSnapshot source", func() {
 		retry, err := controller.updateVMExport(testVMExport)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(retry).To(BeEquivalentTo(0))
+	})
+
+	It("Should return manifest data for a VMSnapshot source", func() {
+		controller.VMInformer.GetStore().Add(&virtv1.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Name: testVmName, Namespace: testNamespace},
+			Spec: virtv1.VirtualMachineSpec{
+				Template: &virtv1.VirtualMachineInstanceTemplateSpec{
+					Spec: virtv1.VirtualMachineInstanceSpec{Volumes: []virtv1.Volume{}},
+				},
+			},
+		})
+
+		testVMExport := createSnapshotVMExport()
+		source := NewVMSnapshotSource(&sourceVolumes{}, testVmName, func() (*virtv1.VirtualMachine, []*cdiv1.DataVolume, error) {
+			return controller.getVMManifestInputs(testVMExport.Namespace, testVmName)
+		})
+
+		key, data, extra, err := source.ManifestData()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(key).To(Equal(vmManifest))
+		Expect(data).ToNot(BeEmpty())
+		Expect(extra).To(BeEmpty())
+	})
+
+	It("Should support OCI export", func() {
+		Expect(NewVMSnapshotSource(&sourceVolumes{}, "test-vm", nil).SupportsOCI()).To(BeTrue())
 	})
 
 })

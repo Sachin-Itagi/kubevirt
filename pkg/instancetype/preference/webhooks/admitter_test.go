@@ -36,7 +36,6 @@ import (
 	instancetypev1beta1 "kubevirt.io/api/instancetype/v1beta1"
 
 	"kubevirt.io/kubevirt/pkg/instancetype/preference/webhooks"
-	"kubevirt.io/kubevirt/pkg/pointer"
 )
 
 var _ = Describe("Validating Preference Admitter", func() {
@@ -49,10 +48,8 @@ var _ = Describe("Validating Preference Admitter", func() {
 		admitter = &webhooks.PreferenceAdmitter{}
 
 		preferenceObj = &instancetypev1beta1.VirtualMachinePreference{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-name",
-				Namespace: "test-namespace",
-			},
+			Name:      "test-name",
+			Namespace: "test-namespace",
 		}
 	})
 
@@ -70,7 +67,7 @@ var _ = Describe("Validating Preference Admitter", func() {
 		preferenceObj = &instancetypev1beta1.VirtualMachinePreference{
 			Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 				CPU: &instancetypev1beta1.CPUPreferences{
-					PreferredCPUTopology: pointer.P(unsupportedTopology),
+					PreferredCPUTopology: new(unsupportedTopology),
 				},
 			},
 		}
@@ -92,7 +89,7 @@ var _ = Describe("Validating Preference Admitter", func() {
 				CPU: &instancetypev1beta1.CPUPreferences{
 					PreferredCPUTopology: &preferredCPUTopology,
 					SpreadOptions: &instancetypev1beta1.SpreadOptions{
-						Across: pointer.P(unsupportedAcrossValue),
+						Across: new(unsupportedAcrossValue),
 					},
 				},
 			},
@@ -118,7 +115,8 @@ var _ = Describe("Validating Preference Admitter", func() {
 			Expect(response.Result.Details.Causes).To(HaveLen(1))
 			Expect(response.Result.Details.Causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
 			Expect(response.Result.Details.Causes[0].Message).To(Equal(
-				"only a ratio of 2 (1 core 2 threads) is allowed when spreading vCPUs over cores and threads"))
+				"only a ratio of 2 (1 core 2 threads) is allowed when spreading vCPUs over cores and threads",
+			))
 			Expect(response.Result.Details.Causes[0].Field).To(Equal(k8sfield.NewPath("spec", "cpu", "spreadOptions", "ratio").String()))
 		},
 		Entry("PreferSpreadSocketToCoreRatio with spread",
@@ -126,9 +124,9 @@ var _ = Describe("Validating Preference Admitter", func() {
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.Spread),
+						PreferredCPUTopology: new(instancetypev1beta1.Spread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -139,9 +137,9 @@ var _ = Describe("Validating Preference Admitter", func() {
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(instancetypev1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -151,10 +149,10 @@ var _ = Describe("Validating Preference Admitter", func() {
 			instancetypev1beta1.VirtualMachinePreference{
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.Spread),
+						PreferredCPUTopology: new(instancetypev1beta1.Spread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
-							Ratio:  pointer.P(uint32(3)),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Ratio:  new(uint32(3)),
 						},
 					},
 				},
@@ -164,10 +162,10 @@ var _ = Describe("Validating Preference Admitter", func() {
 			instancetypev1beta1.VirtualMachinePreference{
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(instancetypev1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
-							Ratio:  pointer.P(uint32(3)),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Ratio:  new(uint32(3)),
 						},
 					},
 				},
@@ -179,7 +177,7 @@ var _ = Describe("Validating Preference Admitter", func() {
 		preferenceObj := &instancetypev1beta1.VirtualMachinePreference{
 			Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 				CPU: &instancetypev1beta1.CPUPreferences{
-					PreferredCPUTopology: pointer.P(deprecatedTopology),
+					PreferredCPUTopology: new(deprecatedTopology),
 				},
 			},
 		}
@@ -189,7 +187,8 @@ var _ = Describe("Validating Preference Admitter", func() {
 		Expect(response.Warnings).To(HaveLen(1))
 		Expect(response.Warnings[0]).To(ContainSubstring(
 			fmt.Sprintf("PreferredCPUTopology %s is deprecated for removal in a future release, please use %s instead",
-				deprecatedTopology, expectedAlternativeTopology)))
+				deprecatedTopology, expectedAlternativeTopology),
+		))
 	},
 		Entry("DeprecatedPreferSockets and provide Sockets as an alternative",
 			instancetypev1beta1.DeprecatedPreferSockets,
@@ -224,10 +223,8 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 		admitter = &webhooks.ClusterPreferenceAdmitter{}
 
 		clusterPreferenceObj = &instancetypev1beta1.VirtualMachineClusterPreference{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-name",
-				Namespace: "test-namespace",
-			},
+			Name:      "test-name",
+			Namespace: "test-namespace",
 		}
 	})
 
@@ -240,7 +237,7 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 					CPU: &instancetypev1beta1.CPUPreferences{
 						PreferredCPUTopology: &preferredCPUTopology,
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(unsupportedAcrossValue),
+							Across: new(unsupportedAcrossValue),
 						},
 					},
 				},
@@ -266,7 +263,8 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 			Expect(response.Result.Details.Causes).To(HaveLen(1))
 			Expect(response.Result.Details.Causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
 			Expect(response.Result.Details.Causes[0].Message).To(Equal(
-				"only a ratio of 2 (1 core 2 threads) is allowed when spreading vCPUs over cores and threads"))
+				"only a ratio of 2 (1 core 2 threads) is allowed when spreading vCPUs over cores and threads",
+			))
 			Expect(response.Result.Details.Causes[0].Field).To(Equal(k8sfield.NewPath("spec", "cpu", "spreadOptions", "ratio").String()))
 		},
 		Entry("PreferSpreadSocketToCoreRatio with spread",
@@ -274,9 +272,9 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.Spread),
+						PreferredCPUTopology: new(instancetypev1beta1.Spread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -287,9 +285,9 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(instancetypev1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -299,10 +297,10 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 			instancetypev1beta1.VirtualMachineClusterPreference{
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.Spread),
+						PreferredCPUTopology: new(instancetypev1beta1.Spread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
-							Ratio:  pointer.P(uint32(3)),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Ratio:  new(uint32(3)),
 						},
 					},
 				},
@@ -312,10 +310,10 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 			instancetypev1beta1.VirtualMachineClusterPreference{
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(instancetypev1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(instancetypev1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &instancetypev1beta1.SpreadOptions{
-							Across: pointer.P(instancetypev1beta1.SpreadAcrossCoresThreads),
-							Ratio:  pointer.P(uint32(3)),
+							Across: new(instancetypev1beta1.SpreadAcrossCoresThreads),
+							Ratio:  new(uint32(3)),
 						},
 					},
 				},
@@ -328,7 +326,7 @@ var _ = Describe("Validating ClusterPreference Admitter", func() {
 			preferenceObj := &instancetypev1beta1.VirtualMachineClusterPreference{
 				Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 					CPU: &instancetypev1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(deprecatedTopology),
+						PreferredCPUTopology: new(deprecatedTopology),
 					},
 				},
 			}

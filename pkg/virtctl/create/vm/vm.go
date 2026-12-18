@@ -23,13 +23,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 	k8sv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
@@ -38,7 +37,6 @@ import (
 	"kubevirt.io/api/instancetype"
 	cdiv1 "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/virtctl/clientconfig"
 	"kubevirt.io/kubevirt/pkg/virtctl/create/params"
 	"kubevirt.io/kubevirt/pkg/virtctl/templates"
@@ -247,7 +245,8 @@ func NewCommand() *cobra.Command {
 			vddk, params.Supported(dataVolumeSourceVDDK{}),
 			snapshot, params.Supported(dataVolumeSource{}),
 			ds, params.Supported(dataVolumeSource{}),
-		))
+		),
+	)
 
 	cmd.Flags().StringVar(&c.sysprepVolume, SysprepVolumeFlag, c.sysprepVolume,
 		fmt.Sprintf("Specify a ConfigMap or Secret to be used as sysprep volume by the VM.\n"+
@@ -344,7 +343,8 @@ func dataVolumeValidToInferFrom(vm *v1.VirtualMachine, name string) error {
 			}
 			return fmt.Errorf(
 				"this datavolume is not valid to infer an instancetype or preference from " +
-					"(source needs to be PVC, Registry or Snapshot, sourceRef needs to be DataSource)")
+					"(source needs to be PVC, Registry or Snapshot, sourceRef needs to be DataSource)",
+			)
 		}
 	}
 
@@ -517,15 +517,11 @@ func (c *createVM) newVM() (*v1.VirtualMachine, error) {
 	}
 
 	vm := &v1.VirtualMachine{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       v1.VirtualMachineGroupVersionKind.Kind,
-			APIVersion: v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: c.name,
-		},
+		Kind:       v1.VirtualMachineGroupVersionKind.Kind,
+		APIVersion: v1.VirtualMachineGroupVersionKind.GroupVersion().String(),
+		Name:       c.name,
 		Spec: v1.VirtualMachineSpec{
-			RunStrategy: pointer.P(v1.VirtualMachineRunStrategy(c.runStrategy)),
+			RunStrategy: new(v1.VirtualMachineRunStrategy(c.runStrategy)),
 			Template: &v1.VirtualMachineInstanceTemplateSpec{
 				Spec: v1.VirtualMachineInstanceSpec{
 					TerminationGracePeriodSeconds: &c.terminationGracePeriod,
@@ -666,7 +662,7 @@ func (c *createVM) getInferFromVolume(vm *v1.VirtualMachine) (string, error) {
 		for k := range c.bootOrders {
 			keys = append(keys, k)
 		}
-		sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+		slices.Sort(keys)
 		return c.bootOrders[keys[0]], nil
 	}
 
@@ -781,10 +777,11 @@ func (c *createVM) configDriveVolumeSource() (*v1.VolumeSource, error) {
 }
 
 func (c *createVM) buildCloudInitConfig() (string, error) {
-	config := cloudInitConfigHeader
+	var config strings.Builder
+	config.WriteString(cloudInitConfigHeader)
 
 	if c.user != "" {
-		config += "\nuser: " + c.user
+		config.WriteString("\nuser: " + c.user)
 	}
 
 	if c.passwordFile != "" {
@@ -793,22 +790,22 @@ func (c *createVM) buildCloudInitConfig() (string, error) {
 			return "", params.FlagErr(PasswordFileFlag, "%w", err)
 		}
 		if password := strings.TrimSpace(string(data)); password != "" {
-			config += fmt.Sprintf("\npassword: %s\nchpasswd: { expire: False }", password)
+			fmt.Fprintf(&config, "\npassword: %s\nchpasswd: { expire: False }", password)
 		}
 	}
 
 	if len(c.sshKeys) > 0 {
-		config += "\nssh_authorized_keys:"
+		config.WriteString("\nssh_authorized_keys:")
 		for _, key := range c.sshKeys {
-			config += "\n  - " + key
+			config.WriteString("\n  - " + key)
 		}
 	}
 
 	if c.gaManageSSH {
-		config += "\nruncmd:\n  - [ setsebool, -P, 'virt_qemu_ga_manage_ssh', 'on' ]"
+		config.WriteString("\nruncmd:\n  - [ setsebool, -P, 'virt_qemu_ga_manage_ssh', 'on' ]")
 	}
 
-	return config, nil
+	return config.String(), nil
 }
 
 func (c *createVM) withRunStrategy(vm *v1.VirtualMachine) error {
@@ -822,7 +819,7 @@ func (c *createVM) withRunStrategy(vm *v1.VirtualMachine) error {
 
 	for _, runStrategy := range runStrategies {
 		if strings.EqualFold(runStrategy, c.runStrategy) {
-			vm.Spec.RunStrategy = pointer.P(v1.VirtualMachineRunStrategy(runStrategy))
+			vm.Spec.RunStrategy = new(v1.VirtualMachineRunStrategy(runStrategy))
 			return nil
 		}
 	}
@@ -899,10 +896,8 @@ func (c *createVM) withContainerdiskVolume(vm *v1.VirtualMachine) error {
 
 		vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 			Name: src.Name,
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: &v1.ContainerDiskSource{
-					Image: src.Source,
-				},
+			ContainerDisk: &v1.ContainerDiskSource{
+				Image: src.Source,
 			},
 		})
 
@@ -948,12 +943,8 @@ func (c *createVM) withPvcVolume(vm *v1.VirtualMachine) error {
 
 		vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 			Name: src.Name,
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-						ClaimName: name,
-					},
-				},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: name,
 			},
 		})
 
@@ -1013,10 +1004,8 @@ func (c *createVM) withSysprepVolume(vm *v1.VirtualMachine) error {
 	}
 
 	vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
-		Name: sysprepDisk,
-		VolumeSource: v1.VolumeSource{
-			Sysprep: sysprep,
-		},
+		Name:    sysprepDisk,
+		Sysprep: sysprep,
 	})
 
 	return nil
@@ -1341,9 +1330,7 @@ func createDataVolume(spec *cdiv1.DataVolumeSpec, size, name string, vm *v1.Virt
 	}
 
 	dvt := v1.DataVolumeTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
+		Name: name,
 		Spec: *spec,
 	}
 
@@ -1359,10 +1346,8 @@ func createDataVolume(spec *cdiv1.DataVolumeSpec, size, name string, vm *v1.Virt
 	vm.Spec.DataVolumeTemplates = append(vm.Spec.DataVolumeTemplates, dvt)
 	vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 		Name: name,
-		VolumeSource: v1.VolumeSource{
-			DataVolume: &v1.DataVolumeSource{
-				Name: name,
-			},
+		DataVolume: &v1.DataVolumeSource{
+			Name: name,
 		},
 	})
 

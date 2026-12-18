@@ -99,19 +99,24 @@ var _ = Describe(SIG("Infosource", func() {
 				)),
 				libvmi.WithNetwork(secondaryNetwork1),
 				libvmi.WithNetwork(secondaryNetwork2),
-				libvmi.WithCloudInitNoCloud(libvmici.WithNoCloudUserData(manipulateGuestLinksScript(primaryInterfaceNewMac, dummyInterfaceMac))))
+				libvmi.WithCloudInitNoCloud(libvmici.WithNoCloudUserData(manipulateGuestLinksScript(primaryInterfaceNewMac, dummyInterfaceMac))),
+			)
 
-			vmi, err = virtClient.VirtualMachineInstance(testsuite.NamespaceTestDefault).Create(context.Background(), vmiSpec, metav1.CreateOptions{})
+			vmi, err = virtClient.VirtualMachineInstance(testsuite.NamespaceTestDefault).
+				Create(context.Background(), vmiSpec, metav1.CreateOptions{})
 			Expect(err).NotTo(HaveOccurred())
 			libwait.WaitForSuccessfulVMIStart(vmi)
-			Eventually(matcher.ThisVMI(vmi), 12*time.Minute, 2*time.Second).Should(matcher.HaveConditionTrue(v1.VirtualMachineInstanceAgentConnected))
+			Eventually(matcher.ThisVMI(vmi), 12*time.Minute, 2*time.Second).
+				Should(matcher.HaveConditionTrue(v1.VirtualMachineInstanceAgentConnected))
 		})
 
 		It("should have the expected entries in vmi status", func() {
-			infoSourceDomainAndMultusStatus := netvmispec.NewInfoSource(
-				netvmispec.InfoSourceDomain, netvmispec.InfoSourceMultusStatus)
-			infoSourceDomainAndGAAndMultusStatus := netvmispec.NewInfoSource(
-				netvmispec.InfoSourceDomain, netvmispec.InfoSourceGuestAgent, netvmispec.InfoSourceMultusStatus)
+			infoSourceDomainAndMultusAndPodStatus := netvmispec.NewInfoSource(
+				netvmispec.InfoSourceDomain, netvmispec.InfoSourceMultusStatus, netvmispec.InfoSourcePodStatus,
+			)
+			infoSourceAllSources := netvmispec.NewInfoSource(
+				netvmispec.InfoSourceDomain, netvmispec.InfoSourceGuestAgent, netvmispec.InfoSourceMultusStatus, netvmispec.InfoSourcePodStatus,
+			)
 
 			const linkStateUp = "up"
 
@@ -125,7 +130,7 @@ var _ = Describe(SIG("Infosource", func() {
 					LinkState:        linkStateUp,
 				},
 				{
-					InfoSource:       infoSourceDomainAndGAAndMultusStatus,
+					InfoSource:       infoSourceAllSources,
 					InterfaceName:    "eth1",
 					MAC:              secondaryInterface1Mac,
 					Name:             secondaryInterface1Name,
@@ -134,7 +139,7 @@ var _ = Describe(SIG("Infosource", func() {
 					LinkState:        linkStateUp,
 				},
 				{
-					InfoSource:       infoSourceDomainAndMultusStatus,
+					InfoSource:       infoSourceDomainAndMultusAndPodStatus,
 					MAC:              secondaryInterface2Mac,
 					Name:             secondaryInterface2Name,
 					PodInterfaceName: namescheme.GenerateHashedInterfaceName(secondaryInterface2Name),

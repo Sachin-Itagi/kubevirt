@@ -21,6 +21,7 @@ package migration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -46,7 +47,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 	migrationsv1 "kubevirt.io/api/migrations/v1alpha1"
 	"kubevirt.io/client-go/api"
@@ -58,11 +59,13 @@ import (
 
 	virtcontroller "kubevirt.io/kubevirt/pkg/controller"
 	controllertesting "kubevirt.io/kubevirt/pkg/controller/testing"
-	"kubevirt.io/kubevirt/pkg/pointer"
+	"kubevirt.io/kubevirt/pkg/dra"
 	backendstorage "kubevirt.io/kubevirt/pkg/storage/backend-storage"
 	"kubevirt.io/kubevirt/pkg/testutils"
+	"kubevirt.io/kubevirt/pkg/util"
 	migrationsutil "kubevirt.io/kubevirt/pkg/util/migrations"
 	"kubevirt.io/kubevirt/pkg/virt-controller/services"
+	operatorutil "kubevirt.io/kubevirt/pkg/virt-operator/util"
 )
 
 var _ = Describe("Migration watcher", func() {
@@ -254,8 +257,8 @@ var _ = Describe("Migration watcher", func() {
 		)
 
 		namespace = k8sv1.Namespace{
-			TypeMeta:   metav1.TypeMeta{Kind: "Namespace"},
-			ObjectMeta: metav1.ObjectMeta{Name: metav1.NamespaceDefault},
+			Kind: "Namespace",
+			Name: metav1.NamespaceDefault,
 		}
 
 		// Set up mock client
@@ -629,6 +632,28 @@ var _ = Describe("Migration watcher", func() {
 
 			testutils.ExpectEvents(recorder, virtcontroller.SuccessfulCreatePodReason)
 			expectPodCreation(vmi.Namespace, vmi.UID, migration.UID, 1, 0, 0)
+		})
+
+		It("should fail the migration instead of retrying when the source pod holds the CPU DRA claim", func() {
+			vmi := newVirtualMachine("testvmi", v1.Running)
+			migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
+
+			sourcePod := newSourcePodForVirtualMachine(vmi)
+			sourcePod.Spec.ResourceClaims = []k8sv1.PodResourceClaim{{
+				Name:              dra.CPUClaimRefName,
+				ResourceClaimName: new(dra.CPUResourceClaimName(vmi.Name)),
+			}}
+
+			addNode(newNode(vmi.Status.NodeName))
+			addMigration(migration)
+			addVirtualMachineInstance(vmi)
+			addPod(sourcePod)
+
+			sanityExecute()
+
+			testutils.ExpectEvent(recorder, virtcontroller.FailedMigrationReason)
+			expectMigrationFailedState(migration.Namespace, migration.Name)
+			expectPodDoesNotExist(vmi.Namespace, string(vmi.UID), string(migration.UID))
 		})
 
 		It("should not create target pod if multiple pods exist in a non finalized state for VMI", func() {
@@ -1098,10 +1123,8 @@ var _ = Describe("Migration watcher", func() {
 			vmi := newVirtualMachine("testvmi", v1.Running)
 			vmi.Spec.UtilityVolumes = []v1.UtilityVolume{
 				{
-					Name: "test-utility-volume",
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-						ClaimName: "test-pvc",
-					},
+					Name:      "test-utility-volume",
+					ClaimName: "test-pvc",
 				},
 			}
 			migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
@@ -1144,10 +1167,8 @@ var _ = Describe("Migration watcher", func() {
 			vmi := newVirtualMachine("testvmi", v1.Running)
 			vmi.Spec.UtilityVolumes = []v1.UtilityVolume{
 				{
-					Name: "test-utility-volume",
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-						ClaimName: "test-pvc",
-					},
+					Name:      "test-utility-volume",
+					ClaimName: "test-pvc",
 				},
 			}
 			migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
@@ -1169,10 +1190,8 @@ var _ = Describe("Migration watcher", func() {
 			vmi := newVirtualMachine("testvmi", v1.Running)
 			vmi.Spec.UtilityVolumes = []v1.UtilityVolume{
 				{
-					Name: "test-utility-volume",
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-						ClaimName: "test-pvc",
-					},
+					Name:      "test-utility-volume",
+					ClaimName: "test-pvc",
 				},
 			}
 			migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
@@ -1268,7 +1287,7 @@ var _ = Describe("Migration watcher", func() {
 				},
 			}
 			migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
-			migration.Spec.Priority = pointer.P(v1.PrioritySystemCritical)
+			migration.Spec.Priority = new(v1.PrioritySystemCritical)
 
 			addMigration(migration)
 			addVirtualMachineInstance(vmi)
@@ -1306,7 +1325,7 @@ var _ = Describe("Migration watcher", func() {
 				},
 			}
 			migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
-			migration.Spec.Priority = pointer.P(v1.PrioritySystemCritical)
+			migration.Spec.Priority = new(v1.PrioritySystemCritical)
 
 			addMigration(migration)
 			addVirtualMachineInstance(vmi)
@@ -1345,7 +1364,7 @@ var _ = Describe("Migration watcher", func() {
 				},
 			}
 			migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
-			migration.Spec.Priority = pointer.P(v1.PrioritySystemCritical)
+			migration.Spec.Priority = new(v1.PrioritySystemCritical)
 
 			addMigration(migration)
 			addVirtualMachineInstance(vmi)
@@ -1373,12 +1392,10 @@ var _ = Describe("Migration watcher", func() {
 	Context("Migration garbage collection", func() {
 		createPod := func(name, ns string) {
 			pod := k8sv1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: ns,
-				},
-				Spec:   k8sv1.PodSpec{},
-				Status: k8sv1.PodStatus{},
+				Name:      name,
+				Namespace: ns,
+				Spec:      k8sv1.PodSpec{},
+				Status:    k8sv1.PodStatus{},
 			}
 			_, err := kubeClient.CoreV1().Pods(ns).Create(context.Background(), &pod, metav1.CreateOptions{})
 			ExpectWithOffset(1, err).ToNot(HaveOccurred())
@@ -2644,10 +2661,8 @@ var _ = Describe("Migration watcher", func() {
 			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
 				SourceNode: nodeName,
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:           nodeName,
-						SelinuxContext: "none",
-					},
+					Node:           nodeName,
+					SelinuxContext: "none",
 					NodeSelectors: map[string]string{
 						intelVendorLabel: "true",
 					},
@@ -2666,6 +2681,155 @@ var _ = Describe("Migration watcher", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(pods.Items).To(HaveLen(1))
 			Expect(pods.Items[0].Spec.NodeSelector).To(HaveKeyWithValue(intelVendorLabel, "true"))
+		})
+	})
+
+	Context("virt-handler version-skew migration guard", func() {
+		const nodeName = "testNode"
+		const currentHandlerImage = "registry.example.com/kubevirt/virt-handler@sha256:currentcurrentcurrentcurrentcurrentcurrentcurr"
+		const outdatedHandlerImage = "registry.example.com/kubevirt/virt-handler@sha256:outdatedoutdatedoutdatedoutdatedoutdatedoutda"
+		currentHandlerHash := util.ImageHashLabelValue(currentHandlerImage)
+		outdatedHandlerHash := util.ImageHashLabelValue(outdatedHandlerImage)
+
+		// sets Status.TargetDeploymentConfig to report image as desired
+		setTargetVirtHandlerImage := func(image string) {
+			deploymentConfig, err := json.Marshal(operatorutil.KubeVirtDeploymentConfig{
+				VirtHandlerImage: image,
+			})
+			Expect(err).ToNot(HaveOccurred())
+			kv := &v1.KubeVirt{
+				Name: "kubevirt", Namespace: "kubevirt",
+				Status: v1.KubeVirtStatus{
+					TargetDeploymentConfig: string(deploymentConfig),
+				},
+			}
+			config, _, _ := testutils.NewFakeClusterConfigUsingKV(kv)
+			controller.clusterConfig = config
+		}
+
+		requiredNodeAffinityValues := func(pod *k8sv1.Pod, key string) []string {
+			if pod.Spec.Affinity == nil || pod.Spec.Affinity.NodeAffinity == nil ||
+				pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+				return nil
+			}
+			for _, term := range pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+				for _, req := range term.MatchExpressions {
+					if req.Key == key && req.Operator == k8sv1.NodeSelectorOpIn {
+						return req.Values
+					}
+				}
+			}
+			return nil
+		}
+
+		DescribeTable("target pod version-skew affinity constraint",
+			func(nodeLabelHash string, desiredImageKnown bool, matchAffinityValues gomegaTypes.GomegaMatcher) {
+				vmi := newVirtualMachine("testvmi", v1.Running)
+				addNodeNameToVMI(vmi, nodeName)
+				migration := newMigration("testmigration", vmi.Name, v1.MigrationPending)
+
+				node := newNode(nodeName)
+				if nodeLabelHash != "" {
+					node.Labels = map[string]string{v1.VirtHandlerImageHashLabel: nodeLabelHash}
+				}
+
+				if desiredImageKnown {
+					setTargetVirtHandlerImage(currentHandlerImage)
+				}
+				addMigration(migration)
+				addVirtualMachineInstance(vmi)
+				addPod(newSourcePodForVirtualMachine(vmi))
+				addNode(node)
+
+				sanityExecute()
+
+				testutils.ExpectEvent(recorder, virtcontroller.SuccessfulCreatePodReason)
+				targetPod, err := getTargetPod(kubeClient, vmi.Namespace, vmi.UID, migration.UID)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(targetPod).ToNot(BeNil())
+				Expect(requiredNodeAffinityValues(targetPod, v1.VirtHandlerImageHashLabel)).To(matchAffinityValues,
+					"the version-skew guard's required node affinity values did not match expectations")
+			},
+			Entry("requires the target to match when the source already runs the desired virt-handler image",
+				currentHandlerHash, true, ConsistOf([]string{currentHandlerHash})),
+			Entry("does not constrain the target when the source has not yet been updated",
+				outdatedHandlerHash, true, BeEmpty()),
+			Entry("does not constrain the target when the source node was never labeled (older virt-handler)",
+				"", true, BeEmpty()),
+			Entry("does not constrain the target when the desired virt-handler image isn't known yet",
+				currentHandlerHash, false, BeEmpty()),
+		)
+
+		It("should not constrain a decentralized migration target", func() {
+			vmi := newVirtualMachine("testvmi", v1.Running)
+			addNodeNameToVMI(vmi, nodeName)
+			migration := newDecentralizedReceiverMigration("testmigration", vmi.Name, v1.MigrationPending)
+
+			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
+				SourceNode: nodeName,
+				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
+					Node:           nodeName,
+					SelinuxContext: "none",
+					NodeSelectors: map[string]string{
+						v1.VirtHandlerImageHashLabel: currentHandlerHash,
+					},
+				},
+			}
+
+			setTargetVirtHandlerImage(currentHandlerImage)
+			addMigration(migration)
+			addVirtualMachineInstance(vmi)
+
+			sanityExecute()
+
+			testutils.ExpectEvent(recorder, virtcontroller.SuccessfulCreatePodReason)
+			pods, err := kubeClient.CoreV1().Pods(vmi.Namespace).List(context.Background(), metav1.ListOptions{
+				LabelSelector: fmt.Sprintf("%s=%s,%s=%s", v1.MigrationJobLabel, string(migration.UID), v1.CreatedByLabel, string(vmi.UID)),
+			})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(pods.Items).To(HaveLen(1))
+			Expect(requiredNodeAffinityValues(&pods.Items[0], v1.VirtHandlerImageHashLabel)).To(BeEmpty())
+		})
+
+		It("should return an error if the target deployment config can't be unmarshaled", func() {
+			kv := &v1.KubeVirt{
+				Name: "kubevirt", Namespace: "kubevirt",
+				Status: v1.KubeVirtStatus{
+					TargetDeploymentConfig: "{not valid json",
+				},
+			}
+			config, _, _ := testutils.NewFakeClusterConfigUsingKV(kv)
+			controller.clusterConfig = config
+
+			_, err := controller.desiredVirtHandlerImageHash()
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("should AND the requirement onto every existing node-selector term", func() {
+			eastTerm := k8sv1.NodeSelectorRequirement{Key: "zone", Operator: k8sv1.NodeSelectorOpIn, Values: []string{"east"}}
+			westTerm := k8sv1.NodeSelectorRequirement{Key: "zone", Operator: k8sv1.NodeSelectorOpIn, Values: []string{"west"}}
+			pod := &k8sv1.Pod{
+				Spec: k8sv1.PodSpec{
+					Affinity: &k8sv1.Affinity{
+						NodeAffinity: &k8sv1.NodeAffinity{
+							RequiredDuringSchedulingIgnoredDuringExecution: &k8sv1.NodeSelector{
+								NodeSelectorTerms: []k8sv1.NodeSelectorTerm{
+									{MatchExpressions: []k8sv1.NodeSelectorRequirement{eastTerm}},
+									{MatchExpressions: []k8sv1.NodeSelectorRequirement{westTerm}},
+								},
+							},
+						},
+					},
+				},
+			}
+			req := k8sv1.NodeSelectorRequirement{Key: v1.VirtHandlerImageHashLabel, Operator: k8sv1.NodeSelectorOpIn, Values: []string{currentHandlerHash}}
+
+			addRequiredNodeAffinityTerm(pod, req)
+
+			terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+			Expect(terms).To(HaveLen(2), "existing terms must not be dropped or merged")
+			Expect(terms[0].MatchExpressions).To(ConsistOf(eastTerm, req))
+			Expect(terms[1].MatchExpressions).To(ConsistOf(westTerm, req))
 		})
 	})
 
@@ -2862,7 +3026,7 @@ var _ = Describe("Migration watcher", func() {
 			By("Creating 1 pending migration. It will be picked up by the call to Execute()")
 			vmi := newVirtualMachine("testvmipending", v1.Running)
 			migration := newMigration("testmigrationpending", vmi.Name, v1.MigrationPending)
-			migration.Spec.Priority = pointer.P(v1.PrioritySystemCritical)
+			migration.Spec.Priority = new(v1.PrioritySystemCritical)
 			addMigration(migration)
 			addVirtualMachineInstance(vmi)
 			addPod(newSourcePodForVirtualMachine(vmi))
@@ -2872,7 +3036,7 @@ var _ = Describe("Migration watcher", func() {
 			for i := range 5 {
 				vmi := newVirtualMachine(fmt.Sprintf("testvmi%d", i), v1.Running)
 				migration := newMigration(fmt.Sprintf(migrationNamePrefix, i), vmi.Name, v1.MigrationRunning)
-				migration.Spec.Priority = pointer.P(v1.PrioritySystemMaintenance)
+				migration.Spec.Priority = new(v1.PrioritySystemMaintenance)
 				pod := newTargetPodForVirtualMachine(vmi, migration, k8sv1.PodRunning)
 				addMigration(migration)
 				addVirtualMachineInstance(vmi)
@@ -2906,7 +3070,7 @@ var _ = Describe("Migration watcher", func() {
 		It("should re-enqueue with migration priority when pending pod creations exist", func() {
 			vmi := newVirtualMachine("testvmipending", v1.Running)
 			migration := newMigration("testmigrationpending", vmi.Name, v1.MigrationPending)
-			migration.Spec.Priority = pointer.P(v1.PriorityUserTriggered)
+			migration.Spec.Priority = new(v1.PriorityUserTriggered)
 			addMigration(migration)
 			addVirtualMachineInstance(vmi)
 			addPod(newSourcePodForVirtualMachine(vmi))
@@ -2925,7 +3089,7 @@ var _ = Describe("Migration watcher", func() {
 		It("should re-enqueue with migration priority when multiple active pods exist for VMI", func() {
 			vmi := newVirtualMachine("testvmipending", v1.Running)
 			migration := newMigration("testmigrationpending", vmi.Name, v1.MigrationPending)
-			migration.Spec.Priority = pointer.P(v1.PrioritySystemMaintenance)
+			migration.Spec.Priority = new(v1.PrioritySystemMaintenance)
 
 			pod1 := newTargetPodForVirtualMachine(vmi, migration, k8sv1.PodPending)
 			pod1.Labels[v1.MigrationJobLabel] = "some-other-job"
@@ -2956,7 +3120,7 @@ var _ = Describe("Migration watcher", func() {
 			for i := range 5 {
 				vmi := newVirtualMachine(fmt.Sprintf("testvmi%d", i), v1.Running)
 				migration := newMigration(fmt.Sprintf(runningMigNamePrefix, i), vmi.Name, v1.MigrationRunning)
-				migration.Spec.Priority = pointer.P(v1.PrioritySystemCritical)
+				migration.Spec.Priority = new(v1.PrioritySystemCritical)
 				controller.enqueueMigration(migration)
 			}
 
@@ -2964,12 +3128,12 @@ var _ = Describe("Migration watcher", func() {
 			for i := range 5 {
 				vmi := newVirtualMachine(fmt.Sprintf("testvmi-user-%d", i), v1.Running)
 				migration := newMigration(fmt.Sprintf(userTriggeredMigNamePrefix, i), vmi.Name, v1.MigrationPending)
-				migration.Spec.Priority = pointer.P(v1.PriorityUserTriggered)
+				migration.Spec.Priority = new(v1.PriorityUserTriggered)
 				controller.enqueueMigration(migration)
 
 				vmi = newVirtualMachine(fmt.Sprintf("testvmi-crit-%d", i), v1.Running)
 				migration = newMigration(fmt.Sprintf(criticalMigNamePrefix, i), vmi.Name, v1.MigrationPending)
-				migration.Spec.Priority = pointer.P(v1.PrioritySystemCritical)
+				migration.Spec.Priority = new(v1.PrioritySystemCritical)
 				controller.enqueueMigration(migration)
 
 				vmi = newVirtualMachine(fmt.Sprintf("testvmi-noprio-%d", i), v1.Running)
@@ -2978,7 +3142,7 @@ var _ = Describe("Migration watcher", func() {
 
 				vmi = newVirtualMachine(fmt.Sprintf("testvmi-maint-%d", i), v1.Running)
 				migration = newMigration(fmt.Sprintf(maintenanceMigNamePrefix, i), vmi.Name, v1.MigrationPending)
-				migration.Spec.Priority = pointer.P(v1.PrioritySystemMaintenance)
+				migration.Spec.Priority = new(v1.PrioritySystemMaintenance)
 				controller.enqueueMigration(migration)
 			}
 
@@ -3075,19 +3239,19 @@ var _ = Describe("Migration watcher", func() {
 	Context("handleBackendStorage decentralized migrations", func() {
 		setupVMStateStorageClass := func() {
 			sc := &storagev1.StorageClass{
-				ObjectMeta: metav1.ObjectMeta{Name: "testsc123"},
+				Name: "testsc123",
 			}
 			sp := &cdiv1.StorageProfile{
-				ObjectMeta: metav1.ObjectMeta{Name: sc.Name},
+				Name: sc.Name,
 				Spec: cdiv1.StorageProfileSpec{
 					ClaimPropertySets: []cdiv1.ClaimPropertySet{
-						{AccessModes: []k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce}, VolumeMode: pointer.P(k8sv1.PersistentVolumeFilesystem)},
+						{AccessModes: []k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce}, VolumeMode: new(k8sv1.PersistentVolumeFilesystem)},
 					},
 				},
 				Status: cdiv1.StorageProfileStatus{
 					StorageClass: new(sc.Name),
 					ClaimPropertySets: []cdiv1.ClaimPropertySet{
-						{AccessModes: []k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce}, VolumeMode: pointer.P(k8sv1.PersistentVolumeFilesystem)},
+						{AccessModes: []k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce}, VolumeMode: new(k8sv1.PersistentVolumeFilesystem)},
 					},
 				},
 			}
@@ -3244,15 +3408,13 @@ var _ = Describe("Migration watcher", func() {
 func newMigration(name string, vmiName string, phase v1.VirtualMachineInstanceMigrationPhase) *v1.VirtualMachineInstanceMigration {
 
 	migration := &v1.VirtualMachineInstanceMigration{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: k8sv1.NamespaceDefault,
-			Annotations: map[string]string{
-				v1.ControllerAPILatestVersionObservedAnnotation:  v1.ApiLatestVersion,
-				v1.ControllerAPIStorageVersionObservedAnnotation: v1.ApiStorageVersion,
-			},
-			CreationTimestamp: metav1.Now(),
+		Name:      name,
+		Namespace: k8sv1.NamespaceDefault,
+		Annotations: map[string]string{
+			v1.ControllerAPILatestVersionObservedAnnotation:  v1.ApiLatestVersion,
+			v1.ControllerAPIStorageVersionObservedAnnotation: v1.ApiStorageVersion,
 		},
+		CreationTimestamp: metav1.Now(),
 		Spec: v1.VirtualMachineInstanceMigrationSpec{
 			VMIName: vmiName,
 		},
@@ -3317,15 +3479,11 @@ func newReceiverVirtualMachine(name string, phase v1.VirtualMachineInstancePhase
 	vmi := newVirtualMachine(name, phase)
 	vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
 		TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-			VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-				MigrationUID: types.UID(migrationUID),
-			},
+			MigrationUID: types.UID(migrationUID),
 		},
 		SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-			VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-				Node:           "testnode",
-				SelinuxContext: "none",
-			},
+			Node:           "testnode",
+			SelinuxContext: "none",
 		},
 	}
 	return vmi
@@ -3348,18 +3506,16 @@ func newVirtualMachineWithHotplugVolume(name string, phase v1.VirtualMachineInst
 
 func newSourcePodForVirtualMachine(vmi *v1.VirtualMachineInstance) *k8sv1.Pod {
 	return &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rand.String(10),
-			Namespace: vmi.Namespace,
-			Labels: map[string]string{
-				v1.AppLabel:       "virt-launcher",
-				v1.CreatedByLabel: string(vmi.UID),
-			},
-			Annotations: map[string]string{
-				v1.DomainAnnotation: vmi.Name,
-			},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind)},
+		Name:      rand.String(10),
+		Namespace: vmi.Namespace,
+		Labels: map[string]string{
+			v1.AppLabel:       "virt-launcher",
+			v1.CreatedByLabel: string(vmi.UID),
 		},
+		Annotations: map[string]string{
+			v1.DomainAnnotation: vmi.Name,
+		},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind)},
 		Status: k8sv1.PodStatus{
 			Phase: k8sv1.PodRunning,
 			ContainerStatuses: []k8sv1.ContainerStatus{
@@ -3375,20 +3531,18 @@ func newSourcePodForVirtualMachine(vmi *v1.VirtualMachineInstance) *k8sv1.Pod {
 
 func newTargetPodForVirtualMachine(vmi *v1.VirtualMachineInstance, migration *v1.VirtualMachineInstanceMigration, phase k8sv1.PodPhase) *k8sv1.Pod {
 	return &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rand.String(10),
-			Namespace: vmi.Namespace,
-			Labels: map[string]string{
-				v1.AppLabel:          "virt-launcher",
-				v1.CreatedByLabel:    string(vmi.UID),
-				v1.MigrationJobLabel: string(migration.UID),
-			},
-			Annotations: map[string]string{
-				v1.DomainAnnotation:           vmi.Name,
-				v1.MigrationJobNameAnnotation: migration.Name,
-			},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind)},
+		Name:      rand.String(10),
+		Namespace: vmi.Namespace,
+		Labels: map[string]string{
+			v1.AppLabel:          "virt-launcher",
+			v1.CreatedByLabel:    string(vmi.UID),
+			v1.MigrationJobLabel: string(migration.UID),
 		},
+		Annotations: map[string]string{
+			v1.DomainAnnotation:           vmi.Name,
+			v1.MigrationJobNameAnnotation: migration.Name,
+		},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vmi, v1.VirtualMachineInstanceGroupVersionKind)},
 		Status: k8sv1.PodStatus{
 			Phase: phase,
 			ContainerStatuses: []k8sv1.ContainerStatus{
@@ -3400,24 +3554,22 @@ func newTargetPodForVirtualMachine(vmi *v1.VirtualMachineInstance, migration *v1
 
 func newAttachmentPodForVirtualMachine(ownerPod *k8sv1.Pod, migration *v1.VirtualMachineInstanceMigration, phase k8sv1.PodPhase) *k8sv1.Pod {
 	return &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rand.String(10),
-			Namespace: ownerPod.Namespace,
-			UID:       "test-uid",
-			Labels: map[string]string{
-				v1.AppLabel:          "hotplug-disk",
-				v1.MigrationJobLabel: string(migration.UID),
-			},
-			Annotations: map[string]string{
-				v1.MigrationJobNameAnnotation: migration.Name,
-			},
-			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(ownerPod, schema.GroupVersionKind{
-					Group:   k8sv1.SchemeGroupVersion.Group,
-					Version: k8sv1.SchemeGroupVersion.Version,
-					Kind:    "Pod",
-				}),
-			},
+		Name:      rand.String(10),
+		Namespace: ownerPod.Namespace,
+		UID:       "test-uid",
+		Labels: map[string]string{
+			v1.AppLabel:          "hotplug-disk",
+			v1.MigrationJobLabel: string(migration.UID),
+		},
+		Annotations: map[string]string{
+			v1.MigrationJobNameAnnotation: migration.Name,
+		},
+		OwnerReferences: []metav1.OwnerReference{
+			*metav1.NewControllerRef(ownerPod, schema.GroupVersionKind{
+				Group:   k8sv1.SchemeGroupVersion.Group,
+				Version: k8sv1.SchemeGroupVersion.Version,
+				Kind:    "Pod",
+			}),
 		},
 		Status: k8sv1.PodStatus{
 			Phase: phase,
@@ -3430,13 +3582,9 @@ func newAttachmentPodForVirtualMachine(ownerPod *k8sv1.Pod, migration *v1.Virtua
 
 func newNode(name string) *k8sv1.Node {
 	node := &k8sv1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "Node",
-			APIVersion: v1.GroupVersion.String(),
-		},
+		Name:       name,
+		Kind:       "Node",
+		APIVersion: v1.GroupVersion.String(),
 	}
 
 	node.Status.Phase = k8sv1.NodeRunning

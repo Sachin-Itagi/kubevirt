@@ -35,7 +35,6 @@ import (
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/kubecli"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/storage/virtiofs"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	"kubevirt.io/kubevirt/pkg/util"
@@ -60,10 +59,8 @@ var _ = Describe("VirtLauncherPodMutator", func() {
 	Context("when pod is not a virt-launcher", func() {
 		It("should allow without mutation", func() {
 			pod := &k8sv1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "regular-pod",
-					Namespace: "default",
-				},
+				Name:      "regular-pod",
+				Namespace: "default",
 			}
 
 			clusterConfig, _, _ := testutils.NewFakeClusterConfigUsingKVConfig(&v1.KubeVirtConfiguration{})
@@ -124,8 +121,8 @@ var _ = Describe("VirtLauncherPodMutator", func() {
 				Expect(response.Patch).To(BeNil())
 			}
 		},
-			Entry("should inject when readOnly is true", pointer.P(true), true),
-			Entry("should not inject when readOnly is false", pointer.P(false), false),
+			Entry("should inject when readOnly is true", new(true), true),
+			Entry("should not inject when readOnly is false", new(false), false),
 			Entry("should not inject when readOnly is nil", nil, false),
 		)
 
@@ -221,11 +218,9 @@ func createPodAdmissionReview(pod *k8sv1.Pod) *admissionv1.AdmissionReview {
 
 func newVMIWithoutContainerPath() *v1.VirtualMachineInstance {
 	return &v1.VirtualMachineInstance{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-vmi",
-			Namespace: "default",
-			UID:       "test-uid",
-		},
+		Name:      "test-vmi",
+		Namespace: "default",
+		UID:       "test-uid",
 		Spec: v1.VirtualMachineInstanceSpec{
 			Domain: v1.DomainSpec{
 				Devices: v1.Devices{},
@@ -236,11 +231,9 @@ func newVMIWithoutContainerPath() *v1.VirtualMachineInstance {
 
 func newVMIWithContainerPath() *v1.VirtualMachineInstance {
 	return &v1.VirtualMachineInstance{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-vmi",
-			Namespace: "default",
-			UID:       "test-uid",
-		},
+		Name:      "test-vmi",
+		Namespace: "default",
+		UID:       "test-uid",
 		Spec: v1.VirtualMachineInstanceSpec{
 			Domain: v1.DomainSpec{
 				Devices: v1.Devices{
@@ -255,11 +248,9 @@ func newVMIWithContainerPath() *v1.VirtualMachineInstance {
 			Volumes: []v1.Volume{
 				{
 					Name: "token-volume",
-					VolumeSource: v1.VolumeSource{
-						ContainerPath: &v1.ContainerPathVolumeSource{
-							Path:     "/var/run/secrets/token",
-							ReadOnly: pointer.P(true),
-						},
+					ContainerPath: &v1.ContainerPathVolumeSource{
+						Path:     "/var/run/secrets/token",
+						ReadOnly: new(true),
 					},
 				},
 			},
@@ -269,19 +260,17 @@ func newVMIWithContainerPath() *v1.VirtualMachineInstance {
 
 func newVirtLauncherPod(vmi *v1.VirtualMachineInstance) *k8sv1.Pod {
 	return &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "virt-launcher-" + vmi.Name,
-			Namespace: vmi.Namespace,
-			Labels: map[string]string{
-				v1.AppLabel: "virt-launcher",
-			},
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: v1.VirtualMachineInstanceGroupVersionKind.GroupVersion().String(),
-					Kind:       v1.VirtualMachineInstanceGroupVersionKind.Kind,
-					Name:       vmi.Name,
-					UID:        vmi.UID,
-				},
+		Name:      "virt-launcher-" + vmi.Name,
+		Namespace: vmi.Namespace,
+		Labels: map[string]string{
+			v1.AppLabel: "virt-launcher",
+		},
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion: v1.VirtualMachineInstanceGroupVersionKind.GroupVersion().String(),
+				Kind:       v1.VirtualMachineInstanceGroupVersionKind.Kind,
+				Name:       vmi.Name,
+				UID:        vmi.UID,
 			},
 		},
 		Spec: k8sv1.PodSpec{
@@ -300,18 +289,14 @@ func newVirtLauncherPodWithVolumeMounts(vmi *v1.VirtualMachineInstance) *k8sv1.P
 
 	// Add the virtiofs socket volume
 	pod.Spec.Volumes = append(pod.Spec.Volumes, k8sv1.Volume{
-		Name: virtiofs.VirtioFSContainers,
-		VolumeSource: k8sv1.VolumeSource{
-			EmptyDir: &k8sv1.EmptyDirVolumeSource{},
-		},
+		Name:     virtiofs.VirtioFSContainers,
+		EmptyDir: &k8sv1.EmptyDirVolumeSource{},
 	})
 
 	// Add the token volume that would be injected by an external mutator
 	pod.Spec.Volumes = append(pod.Spec.Volumes, k8sv1.Volume{
-		Name: "aws-iam-token",
-		VolumeSource: k8sv1.VolumeSource{
-			Projected: &k8sv1.ProjectedVolumeSource{},
-		},
+		Name:      "aws-iam-token",
+		Projected: &k8sv1.ProjectedVolumeSource{},
 	})
 
 	// Add volume mount to compute container
@@ -335,22 +320,18 @@ func newVirtLauncherPodWithProjectedSAToken(vmi *v1.VirtualMachineInstance) *k8s
 
 	pod.Spec.Volumes = append(pod.Spec.Volumes,
 		k8sv1.Volume{
-			Name: virtiofs.VirtioFSContainers,
-			VolumeSource: k8sv1.VolumeSource{
-				EmptyDir: &k8sv1.EmptyDirVolumeSource{},
-			},
+			Name:     virtiofs.VirtioFSContainers,
+			EmptyDir: &k8sv1.EmptyDirVolumeSource{},
 		},
 		k8sv1.Volume{
 			Name: "aws-iam-token",
-			VolumeSource: k8sv1.VolumeSource{
-				Projected: &k8sv1.ProjectedVolumeSource{
-					Sources: []k8sv1.VolumeProjection{
-						{ServiceAccountToken: &k8sv1.ServiceAccountTokenProjection{
-							Audience:          "sts.amazonaws.com",
-							ExpirationSeconds: pointer.P(int64(3600)),
-							Path:              "token",
-						}},
-					},
+			Projected: &k8sv1.ProjectedVolumeSource{
+				Sources: []k8sv1.VolumeProjection{
+					{ServiceAccountToken: &k8sv1.ServiceAccountTokenProjection{
+						Audience:          "sts.amazonaws.com",
+						ExpirationSeconds: new(int64(3600)),
+						Path:              "token",
+					}},
 				},
 			},
 		},
@@ -376,20 +357,16 @@ func newVirtLauncherPodWithProjectedNoSAToken(vmi *v1.VirtualMachineInstance) *k
 
 	pod.Spec.Volumes = append(pod.Spec.Volumes,
 		k8sv1.Volume{
-			Name: virtiofs.VirtioFSContainers,
-			VolumeSource: k8sv1.VolumeSource{
-				EmptyDir: &k8sv1.EmptyDirVolumeSource{},
-			},
+			Name:     virtiofs.VirtioFSContainers,
+			EmptyDir: &k8sv1.EmptyDirVolumeSource{},
 		},
 		k8sv1.Volume{
 			Name: "config-projected",
-			VolumeSource: k8sv1.VolumeSource{
-				Projected: &k8sv1.ProjectedVolumeSource{
-					Sources: []k8sv1.VolumeProjection{
-						{ConfigMap: &k8sv1.ConfigMapProjection{
-							LocalObjectReference: k8sv1.LocalObjectReference{Name: "my-config"},
-						}},
-					},
+			Projected: &k8sv1.ProjectedVolumeSource{
+				Sources: []k8sv1.VolumeProjection{
+					{ConfigMap: &k8sv1.ConfigMapProjection{
+						Name: "my-config",
+					}},
 				},
 			},
 		},

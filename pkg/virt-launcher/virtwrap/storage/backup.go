@@ -34,13 +34,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"libvirt.org/go/libvirt"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/log"
 
 	diskutils "kubevirt.io/kubevirt/pkg/ephemeral-disk-utils"
 	"kubevirt.io/kubevirt/pkg/safepath"
 	"kubevirt.io/kubevirt/pkg/storage/cbt"
+	storagetypes "kubevirt.io/kubevirt/pkg/storage/types"
 	kutil "kubevirt.io/kubevirt/pkg/util"
 	"kubevirt.io/kubevirt/pkg/virt-launcher/metadata"
 	api "kubevirt.io/kubevirt/pkg/virt-launcher/virtwrap/api"
@@ -53,10 +54,16 @@ const (
 	backupTimeXMLFormat               = "2006-01-02_15-04-05"
 	freezeFailedMsg                   = "Failed freezing guest filesystem: %s"
 	unfreezeFailedMsg                 = "Failed to unfreeze filesystem after backup completion"
-	operationCanceledMsg              = "Operation canceled"
+	backupAbortedMsg                  = "backup aborted"
+	backupJobFailedMsg                = "backup job failed"
+	backupResultLostMsg               = "backup job ended without a recorded result"
 )
 
 func (m *StorageManager) BackupVirtualMachine(vmi *v1.VirtualMachineInstance, backupOptions *backupv1.BackupOptions) error {
+	if OverlaysActive(m.metadataCache) {
+		return fmt.Errorf("cannot back up the VMI while its disks are on snapshot overlays")
+	}
+
 	logger := log.Log.With("backupName", backupOptions.BackupName)
 	logger.Info("Backup begin called")
 	if m.MigrationInProgress() {
@@ -155,6 +162,17 @@ func (m *StorageManager) backup(vmi *v1.VirtualMachineInstance, backupOptions *b
 			}
 		}(backupPath)
 	}
+	tracked := trackedDisks(vmi, domainDisks)
+	var disksWithoutBitmap sets.Set[string]
+	if isIncrementalBackup(backupOptions) {
+		base := checkpointDefinition(*backupOptions.Incremental, backupOptions.IncrementalCreationTime)
+		_, disksWithoutBitmap, err = redefineCheckpointOnUsableDisks(dom, domainDisks, tracked, base)
+		if err != nil && !errors.Is(err, errNoUsableCheckpointBitmap) {
+			logger.Reason(err).Errorf("failed to redefine base checkpoint %s", base.Name)
+			return err
+		}
+	}
+
 	var nbdSocketPath string
 	if backupOptions.Mode == backupv1.PullMode {
 		if nbdSocketPath, err = preparePullBackupSocket(vmi); err != nil {
@@ -162,7 +180,7 @@ func (m *StorageManager) backup(vmi *v1.VirtualMachineInstance, backupOptions *b
 			return err
 		}
 	}
-	domainBackup, domainCheckpoint, backupVolumesInfo := generateDomainBackup(domainDisks, backupOptions, backupPath, nbdSocketPath)
+	domainBackup, domainCheckpoint, backupVolumesInfo := generateDomainBackup(domainDisks, backupOptions, backupPath, nbdSocketPath, tracked, disksWithoutBitmap)
 	backupXML, err := xml.Marshal(domainBackup)
 	if err != nil {
 		logger.Reason(err).Error("marshalling backup xml failed")
@@ -210,17 +228,35 @@ func (m *StorageManager) backup(vmi *v1.VirtualMachineInstance, backupOptions *b
 		})
 	}
 
-	return dom.BackupBegin(strings.ToLower(string(backupXML)), strings.ToLower(string(checkpointXML)), 0)
+	if err := dom.BackupBegin(strings.ToLower(string(backupXML)), strings.ToLower(string(checkpointXML)), 0); err != nil {
+		return err
+	}
+	m.metadataCache.Backup.WithSafeBlock(func(backupMetadata *api.BackupMetadata, _ bool) {
+		backupMetadata.JobStarted = true
+	})
+	if err := SyncBackupResult(dom, m.metadataCache); err != nil {
+		log.Log.Object(vmi).Reason(err).Warning("failed to sync backup result")
+	}
+	return nil
 }
 
-func generateDomainBackup(disks []api.Disk, backupOptions *backupv1.BackupOptions, backupPath, nbdSocketPath string) (*api.DomainBackup, *api.DomainCheckpoint, []v1.VirtualMachineInstanceBackupVolumeInfo) {
+func trackedDisks(vmi *v1.VirtualMachineInstance, disks []api.Disk) sets.Set[string] {
+	volumes := storagetypes.GetVolumesByName(&vmi.Spec)
+	tracked := sets.New[string]()
+	for _, disk := range disks {
+		volume, ok := volumes[disk.Alias.GetName()]
+		if ok && disk.Target.Device != "" && DiskHasDataStore(&disk) && cbt.IsCBTEligibleVolume(volume, vmi.Spec.Domain.Devices.Disks) {
+			tracked.Insert(disk.Target.Device)
+		}
+	}
+	return tracked
+}
+
+func generateDomainBackup(disks []api.Disk, backupOptions *backupv1.BackupOptions, backupPath, nbdSocketPath string, tracked, disksWithoutBitmap sets.Set[string]) (*api.DomainBackup, *api.DomainCheckpoint, []v1.VirtualMachineInstanceBackupVolumeInfo) {
 	domainBackup := &api.DomainBackup{
 		Mode: string(backupOptions.Mode),
 	}
-	if isIncrementalBackup(backupOptions) {
-		log.Log.Infof("Generating incremental backup %s from checkpoint: %s", backupOptions.BackupName, *backupOptions.Incremental)
-		domainBackup.Incremental = backupOptions.Incremental
-	}
+	incremental := isIncrementalBackup(backupOptions)
 	if backupOptions.Mode == backupv1.PullMode {
 		domainBackup.Server = &api.DomainBackupServer{
 			Transport: api.BackupUnixTransport,
@@ -232,6 +268,7 @@ func generateDomainBackup(disks []api.Disk, backupOptions *backupv1.BackupOption
 	backupDisks := &api.BackupDisks{}
 	checkpointDisks := &api.CheckpointDisks{}
 	var backupVolumesInfo []v1.VirtualMachineInstanceBackupVolumeInfo
+	anyIncremental := false
 	// the name of the volume should match the alias
 	for _, disk := range disks {
 		if disk.Target.Device == "" {
@@ -244,7 +281,7 @@ func generateDomainBackup(disks []api.Disk, backupOptions *backupv1.BackupOption
 			Name: disk.Target.Device,
 		}
 		volumeName := disk.Alias.GetName()
-		if DiskHasDataStore(&disk) {
+		if tracked.Has(disk.Target.Device) {
 			backupDisk.Backup = "yes"
 			backupDisk.Type = "file"
 			if backupOptions.Mode == backupv1.PullMode {
@@ -255,8 +292,20 @@ func generateDomainBackup(disks []api.Disk, backupOptions *backupv1.BackupOption
 				setBackupDiskTargetPath(&backupDisk, backupOptions, volumeName, backupPath)
 			}
 			checkpointDisk.Checkpoint = "bitmap"
+
+			volumeType := backupv1.Full
+			if incremental {
+				if disksWithoutBitmap.Has(disk.Target.Device) {
+					backupDisk.BackupMode = "full"
+				} else {
+					volumeType = backupv1.Incremental
+					anyIncremental = true
+				}
+			}
+
 			backupVolumesInfo = append(backupVolumesInfo, v1.VirtualMachineInstanceBackupVolumeInfo{
 				VolumeName: volumeName,
+				Type:       string(volumeType),
 			})
 		} else {
 			backupDisk.Backup = "no"
@@ -264,6 +313,12 @@ func generateDomainBackup(disks []api.Disk, backupOptions *backupv1.BackupOption
 		}
 		backupDisks.Disks = append(backupDisks.Disks, backupDisk)
 		checkpointDisks.Disks = append(checkpointDisks.Disks, checkpointDisk)
+	}
+
+	// Name the base only when a disk is actually backed up against it.
+	if anyIncremental {
+		log.Log.Infof("Generating incremental backup %s from checkpoint: %s", backupOptions.BackupName, *backupOptions.Incremental)
+		domainBackup.Incremental = backupOptions.Incremental
 	}
 
 	domainBackup.BackupDisks = backupDisks
@@ -307,71 +362,77 @@ func isIncrementalBackup(backupOptions *backupv1.BackupOptions) bool {
 	return backupOptions.Incremental != nil && *backupOptions.Incremental != ""
 }
 
-func HandleBackupJobCompletedEvent(domain cli.VirDomain, event *libvirt.DomainEventJobCompleted, metadataCache *metadata.Cache) {
+// SyncBackupResult records the result of a backup job that libvirt reports as ended.
+func SyncBackupResult(dom cli.VirDomain, metadataCache *metadata.Cache) error {
 	backupMetadata, exists := metadataCache.Backup.Load()
-	if !exists {
-		log.Log.Warning("Received backup job completed event, but no active backup metadata found in cache. Ignoring event.")
-		return
-	}
-	backupName := backupMetadata.Name
-	logger := log.Log.With("backupName", backupName)
-
-	if domain != nil {
-		finalStats, err := domain.GetJobStats(libvirt.DOMAIN_JOB_STATS_COMPLETED)
-		if err != nil {
-			logger.Reason(err).Error("Failed to get final job stats for completed backup.")
-		} else if finalStats != nil {
-			event.Info.Type = finalStats.Type
-		}
+	if !exists || !backupMetadata.JobStarted || backupMetadata.Completed {
+		return nil
 	}
 
-	var failed bool
-	var message string
-	switch event.Info.Type {
-	case libvirt.DOMAIN_JOB_COMPLETED:
-		logger.Info("Backup has been completed successfully")
-	case libvirt.DOMAIN_JOB_CANCELLED:
-		logger.Info("Backup has been aborted")
-		failed = backupMetadata.Mode == string(backupv1.PushMode)
-		if failed {
-			message = "backup aborted"
-		}
-	case libvirt.DOMAIN_JOB_FAILED:
-		logger.Info("Backup has failed")
-		failed = true
-	default:
-		message = fmt.Sprintf("unexpected job completion type: %d", event.Info.Type)
-		failed = true
+	ended, failure, err := backupJobOutcome(dom)
+	if err != nil || !ended {
+		return err
 	}
+	recordBackupResult(metadataCache, failure)
+	return nil
+}
 
-	// If we successfully aborted but we didn't fail (i.e., PullMode)
-	// avoid propagating an error message (i.e., Operation canceled)
-	if event.Info.ErrorMessageSet && !(backupMetadata.Mode == string(backupv1.PullMode) && event.Info.ErrorMessage == operationCanceledMsg) {
-		err := event.Info.ErrorMessage
-		if message == "" {
-			message = err
-		} else {
-			message = fmt.Sprintf("%s: %s", message, event.Info.ErrorMessage)
-		}
+// SyncEndedBackupResult records the result of a backup job that libvirt signalled as ended,
+// as a failure when libvirt cannot report it.
+func SyncEndedBackupResult(dom cli.VirDomain, metadataCache *metadata.Cache) {
+	if err := SyncBackupResult(dom, metadataCache); err != nil {
+		recordBackupResult(metadataCache, fmt.Sprintf("%s: %v", backupResultLostMsg, err))
 	}
-	if failed && message == "" {
-		message = "unknown failure reason"
-	}
+}
 
-	metadataCache.Backup.WithSafeBlock(func(backupMetadata *api.BackupMetadata, exists bool) {
-		if !exists || backupMetadata.Name != backupName {
-			logger.Warning("Backup metadata changed or was cleared before update could complete. Backup completion may not be properly recorded.")
+func recordBackupResult(metadataCache *metadata.Cache, failure string) {
+	metadataCache.Backup.WithSafeBlock(func(md *api.BackupMetadata, exists bool) {
+		if !exists || !md.JobStarted || md.Completed {
 			return
 		}
-
-		backupMetadata.Failed = failed
-		backupMetadata.Completed = true
-		backupMetadata.BackupMsg = message
-		now := metav1.Now()
-		backupMetadata.EndTimestamp = &now
+		md.Completed = true
+		md.Failed = failure != ""
+		if md.Failed {
+			md.BackupMsg = failure
+		}
+		md.EndTimestamp = new(metav1.Now())
+		log.Log.With("backupName", md.Name).Infof("Backup job ended, failure: %q", failure)
 	})
+}
 
-	log.Log.V(2).Infof("Updated backup result in metadata via Notifier: %s", metadataCache.Backup.String())
+func backupJobOutcome(dom cli.VirDomain) (ended bool, failure string, err error) {
+	current, err := dom.GetJobStats(0)
+	if err != nil {
+		return false, "", err
+	}
+	if current.Type != libvirt.DOMAIN_JOB_NONE {
+		return false, "", nil
+	}
+
+	completed, err := dom.GetJobStats(libvirt.DOMAIN_JOB_STATS_COMPLETED | libvirt.DOMAIN_JOB_STATS_KEEP_COMPLETED)
+	if err != nil {
+		return false, "", err
+	}
+	if completed.Operation != libvirt.DOMAIN_JOB_OPERATION_BACKUP {
+		return true, backupResultLostMsg, nil
+	}
+	switch completed.Type {
+	case libvirt.DOMAIN_JOB_COMPLETED:
+		return true, "", nil
+	case libvirt.DOMAIN_JOB_CANCELLED:
+		return true, jobFailure(backupAbortedMsg, completed), nil
+	case libvirt.DOMAIN_JOB_FAILED:
+		return true, jobFailure(backupJobFailedMsg, completed), nil
+	default:
+		return true, backupResultLostMsg, nil
+	}
+}
+
+func jobFailure(reason string, job *libvirt.DomainJobInfo) string {
+	if job.ErrorMessageSet {
+		return fmt.Sprintf("%s: %s", reason, job.ErrorMessage)
+	}
+	return reason
 }
 
 func (m *StorageManager) AbortVirtualMachineBackup(vmi *v1.VirtualMachineInstance, backupOptions *backupv1.BackupOptions) error {
@@ -395,6 +456,9 @@ func (m *StorageManager) abortBackup(vmi *v1.VirtualMachineInstance, backupMetad
 	if err != nil {
 		log.Log.Object(vmi).Reason(err).Error("failed to get domain job stats")
 		return err
+	}
+	if stats.Type == libvirt.DOMAIN_JOB_NONE && backupMetadata.JobStarted {
+		return SyncBackupResult(dom, m.metadataCache)
 	}
 	if stats.Operation != libvirt.DOMAIN_JOB_OPERATION_BACKUP || stats.Type != libvirt.DOMAIN_JOB_UNBOUNDED {
 		return fmt.Errorf("cannot abort backup, wrong operation or type: %d, %d", stats.Operation, stats.Type)
@@ -458,57 +522,18 @@ func isLibvirtCheckpointInvalidError(err error) bool {
 	return false
 }
 
-// RedefineCheckpoint redefines a checkpoint from a previous backup session.
-// This is used after VM restart to restore checkpoint metadata in libvirt.
-// It iterates over all domain disks and includes those that have the checkpoint bitmap.
-func (m *StorageManager) RedefineCheckpoint(vmi *v1.VirtualMachineInstance, checkpoint *backupv1.BackupCheckpoint) (checkpointInvalid bool, err error) {
-	logger := log.Log.With("checkpointName", checkpoint.Name)
-	logger.Info("Redefining checkpoint")
-
-	domName := api.VMINamespaceKeyFunc(vmi)
-	dom, err := m.virConn.LookupDomainByName(domName)
-	if err != nil {
-		return false, fmt.Errorf("failed to lookup domain %s: %w", domName, err)
+func checkpointDefinition(name string, creationTime *metav1.Time) *api.DomainCheckpoint {
+	domainCheckpoint := &api.DomainCheckpoint{Name: name}
+	if creationTime != nil {
+		domainCheckpoint.CreationTime = new(uint64(creationTime.Unix()))
 	}
-	defer dom.Free()
-
-	disks, err := util.GetAllDomainDisks(dom)
-	if err != nil {
-		return false, fmt.Errorf("failed to get domain disks: %w", err)
-	}
-
-	domainCheckpoint := &api.DomainCheckpoint{
-		Name: checkpoint.Name,
-	}
-	if checkpoint.CreationTime != nil {
-		ct := uint64(checkpoint.CreationTime.Unix())
-		domainCheckpoint.CreationTime = &ct
-	}
-
-	checkpointDisks, disksWithoutBitmap, err := redefineCheckpointOnUsableDisks(dom, disks, domainCheckpoint)
-	if disksWithoutBitmap.Len() > 0 {
-		logger.V(3).Infof("Disks without checkpoint bitmap: %v", sets.List(disksWithoutBitmap))
-	}
-	if errors.Is(err, errNoUsableCheckpointBitmap) {
-		logger.Warning("No disks found with checkpoint bitmap")
-		return true, fmt.Errorf("no disks found with checkpoint bitmap %s", checkpoint.Name)
-	}
-	if err != nil {
-		checkpointInvalid = isLibvirtCheckpointInvalidError(err)
-		if checkpointInvalid {
-			logger.Reason(err).Error("Checkpoint bitmap is invalid/corrupt")
-		}
-		return checkpointInvalid, fmt.Errorf("failed to redefine checkpoint %s: %w", checkpoint.Name, err)
-	}
-
-	logger.Infof("Checkpoint redefined successfully with %d disks", len(checkpointDisks.Disks))
-	return false, nil
+	return domainCheckpoint
 }
 
 var errNoUsableCheckpointBitmap = errors.New("no disk carries a usable checkpoint bitmap")
 
-func redefineCheckpointOnUsableDisks(dom cli.VirDomain, disks []api.Disk, domainCheckpoint *api.DomainCheckpoint) (*api.CheckpointDisks, sets.Set[string], error) {
-	checkpointDisks, disksWithoutBitmap, err := findDisksWithCheckpointBitmap(dom, disks, domainCheckpoint)
+func redefineCheckpointOnUsableDisks(dom cli.VirDomain, disks []api.Disk, tracked sets.Set[string], domainCheckpoint *api.DomainCheckpoint) (*api.CheckpointDisks, sets.Set[string], error) {
+	checkpointDisks, disksWithoutBitmap, err := findDisksWithCheckpointBitmap(dom, disks, tracked, domainCheckpoint)
 	if err != nil {
 		return nil, disksWithoutBitmap, err
 	}
@@ -531,12 +556,12 @@ func redefineCheckpointOnUsableDisks(dom cli.VirDomain, disks []api.Disk, domain
 // persistent, recording and consistent. Each successful probe leaves a
 // single-disk definition behind, so callers must redefine the checkpoint
 // afterwards, see redefineCheckpointOnUsableDisks.
-func findDisksWithCheckpointBitmap(dom cli.VirDomain, disks []api.Disk, domainCheckpoint *api.DomainCheckpoint) (*api.CheckpointDisks, sets.Set[string], error) {
+func findDisksWithCheckpointBitmap(dom cli.VirDomain, disks []api.Disk, tracked sets.Set[string], domainCheckpoint *api.DomainCheckpoint) (*api.CheckpointDisks, sets.Set[string], error) {
 	checkpointDisks := &api.CheckpointDisks{}
 	disksWithoutBitmap := sets.New[string]()
 
 	for _, disk := range disks {
-		if disk.Target.Device == "" || !DiskHasDataStore(&disk) {
+		if !tracked.Has(disk.Target.Device) {
 			continue
 		}
 

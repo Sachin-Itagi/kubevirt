@@ -193,12 +193,8 @@ type VirtualMachineInstanceSpec struct {
 	// will be made available to the domain which consumes them
 	// by name.
 	//
-	// This is an alpha field and requires enabling the
-	// DynamicResourceAllocation feature gate in kubernetes
-	//  https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/
 	// This field should only be configured if one of the feature-gates GPUsWithDRA, HostDevicesWithDRA,
 	// or NetworkDevicesWithDRA is enabled.
-	// This feature is in alpha.
 	//
 	// +listType=map
 	// +listMapKey=name
@@ -228,6 +224,39 @@ type VirtualMachineInstanceSpec struct {
 	// +optional
 	// +kubebuilder:validation:Enum=None;Hardware;Software
 	EmulationPolicy *EmulationPolicy `json:"emulationPolicy,omitempty"`
+	// VirtualMachineState references or templates the PVC that backs the
+	// VirtualMachineState (persistent UEFI, TPM and CBT state).
+	// When set, it takes precedence over the implicit VirtualMachineState PVC
+	// creation that happens when persistent TPM/EFI or CBT is enabled, and any
+	// enabled TPM or EFI feature is treated as persistent unless explicitly
+	// opted out via Persistent: false.
+	// +optional
+	VirtualMachineState *VirtualMachineStateSpec `json:"virtualMachineState,omitempty"`
+}
+
+// VirtualMachineStateSpec references or templates the PVC that backs the
+// VirtualMachineState (persistent UEFI, TPM and CBT state).
+// At least one of VolumeClaimTemplate or Source must be set.
+type VirtualMachineStateSpec struct {
+	// VolumeClaimTemplate is the template the controller uses to create PVCs it
+	// owns. It is used for the initial PVC when Source is unset, and for every
+	// new PVC the controller creates later for operations like live migration.
+	// The controller owns the PVC name via GenerateName, so
+	// volumeClaimTemplate.metadata.name must not be set. The referenced volume
+	// mode must be Filesystem.
+	// +optional
+	VolumeClaimTemplate *k8sv1.PersistentVolumeClaimTemplate `json:"volumeClaimTemplate,omitempty"`
+	// Source is an existing PVC to adopt as the starting VirtualMachineState.
+	// The controller does not take ownership of a PVC referenced this way.
+	// +optional
+	Source *VirtualMachineStateSource `json:"source,omitempty"`
+}
+
+// VirtualMachineStateSource references an existing PVC to adopt as the starting
+// VirtualMachineState.
+type VirtualMachineStateSource struct {
+	// Name of the source PVC.
+	Name string `json:"name"`
 }
 
 type VirtualMachineInstanceResourceClaim struct {
@@ -336,6 +365,11 @@ type VirtualMachineInstanceStatus struct {
 	// +listType=atomic
 	VolumeStatus []VolumeStatus `json:"volumeStatus,omitempty"`
 
+	// SnapshotOverlayPVCUID identifies the scratch PVC verified for the
+	// OverlaySnapshotActive condition. Updated together with that condition.
+	// +optional
+	SnapshotOverlayPVCUID types.UID `json:"snapshotOverlayPVCUID,omitempty"`
+
 	// KernelBootStatus contains info about the kernelBootContainer
 	// +optional
 	KernelBootStatus *KernelBootStatus `json:"kernelBootStatus,omitempty"`
@@ -391,6 +425,14 @@ type VirtualMachineInstanceStatus struct {
 	// +nullable
 	// +optional
 	ChangedBlockTracking *ChangedBlockTrackingStatus `json:"changedBlockTracking,omitempty" optional:"true"`
+
+	// VirtualMachineStateVolume tracks the live VirtualMachineState PVC
+	// (persistent UEFI, TPM and CBT state). It is the source of truth for the
+	// PVC name, which may differ from the referenced source after a migration.
+	// It is populated for both the declarative and the implicit paths.
+	// +nullable
+	// +optional
+	VirtualMachineStateVolume *VolumeStatus `json:"virtualMachineStateVolume,omitempty" optional:"true"`
 }
 
 // StorageMigratedVolumeInfo tracks the information about the source and destination volumes during the volume migration
@@ -774,6 +816,10 @@ const (
 
 	// VirtualMachineInstanceSoftwareEmulation indicates the VM is running with software emulation
 	VirtualMachineInstanceSoftwareEmulation VirtualMachineInstanceConditionType = "SoftwareEmulation"
+
+	// VirtualMachineInstanceOverlaySnapshotActive indicates the VMI's disks are running on copy-on-write overlays.
+	// False or absent means the disks are on their base images.
+	VirtualMachineInstanceOverlaySnapshotActive VirtualMachineInstanceConditionType = "OverlaySnapshotActive"
 )
 
 // These are valid reasons for VMI conditions.
@@ -800,10 +846,18 @@ const (
 	VirtualMachineInstanceReasonNoTSCFrequencyMigratable = "NoTSCFrequencyNotLiveMigratable"
 	// Reason means that VMI is not live migratable because it uses HyperV Reenlightenment while TSC Frequency is not available
 	VirtualMachineInstanceReasonHypervPassthroughNotMigratable = "HypervPassthroughNotLiveMigratable"
+	// Reason means that VMI is not live migratable because its disks are on snapshot overlays
+	VirtualMachineInstanceReasonSnapshotOverlaysNotMigratable = "SnapshotOverlaysNotLiveMigratable"
 	// Reason means that VMI is not live migratable because it requested SCSI persitent reservation
 	VirtualMachineInstanceReasonPRNotMigratable = "PersistentReservationNotLiveMigratable"
+	// Reason means that VMI is not live migratable because its CPUs are provisioned through DRA
+	VirtualMachineInstanceReasonCPUDRANotMigratable = "CPUDRANotLiveMigratable"
 	// Reason means that VMI is not decentralized live migratable, the reason is specified in the condition message
 	VirtualMachineInstanceReasonDecentralizedNotMigratable = "DecentralizedNotLiveMigratable"
+	// Reason means that VMI is not live migratable because its VirtualMachineState PVC is
+	// RWO and referenced through source only, with no volumeClaimTemplate to create a
+	// destination PVC from.
+	VirtualMachineInstanceReasonVirtualMachineStateNotMigratable = "VirtualMachineStateNotLiveMigratable"
 	// Reason means that not all of the VMI's DVs are ready
 	VirtualMachineInstanceReasonNotAllDVsReady = "NotAllDVsReady"
 	// Reason means that all of the VMI's DVs are bound and ready
@@ -821,6 +875,19 @@ const (
 
 	// Indicates that an eviction has been requested for the VMI
 	VirtualMachineInstanceReasonEvictionRequested = "EvictionRequested"
+
+	// Reason means the overlay snapshot transaction has been accepted and is running
+	VirtualMachineInstanceReasonOverlayPreparing = "OverlayPreparing"
+	// Reason means every snapshottable disk is on its overlay and the base images are read-only
+	VirtualMachineInstanceReasonOverlaysReady = "OverlaysReady"
+	// Reason means the overlays are being committed back into the base images
+	VirtualMachineInstanceReasonOverlayCommitting = "OverlayCommitting"
+	// Reason means the commit failed and the overlays may still be in use
+	VirtualMachineInstanceReasonOverlayCommitFailed = "OverlayCommitFailed"
+	// Reason means the transaction failed and the disks are back on their base images
+	VirtualMachineInstanceReasonOverlaySnapshotFailed = "OverlaySnapshotFailed"
+	// Reason means every disk is verified back on its base image
+	VirtualMachineInstanceReasonOverlayCommitted = "OverlayCommitted"
 )
 
 const (
@@ -928,7 +995,7 @@ type VirtualMachineInstanceNetworkInterface struct {
 	PodInterfaceName string `json:"podInterfaceName,omitempty"`
 	// The interface name inside the Virtual Machine
 	InterfaceName string `json:"interfaceName,omitempty"`
-	// Specifies the origin of the interface data collected. values: domain, guest-agent, multus-status.
+	// Specifies the origin of the interface data collected. values: domain, guest-agent, multus-status, pod-status.
 	InfoSource string `json:"infoSource,omitempty"`
 	// Specifies how many queues are allocated by MultiQueue
 	QueueCount int32 `json:"queueCount,omitempty"`
@@ -1238,6 +1305,8 @@ const (
 	VirtHandlerHeartbeat string = "kubevirt.io/heartbeat"
 	// This label indicates what launcher image a VMI is currently running with.
 	OutdatedLauncherImageLabel string = "kubevirt.io/outdatedLauncherImage"
+	// This label indicates the virt-handler image fingerprint running on this node. Used on Node.
+	VirtHandlerImageHashLabel string = "kubevirt.io/virt-handler-image-hash"
 	// Namespace recommended by Kubernetes for commonly recognized labels
 	AppLabelPrefix = "app.kubernetes.io"
 	// This label is commonly used by 3rd party management tools to identify
@@ -2159,6 +2228,9 @@ const (
 	// VirtualMachineStatusWaitingForReceiver indicates that this virtual machine is a receiver VM and
 	// migration should start next.
 	VirtualMachineStatusWaitingForReceiver VirtualMachinePrintableStatus = "WaitingForReceiver"
+	// VirtualMachineStatusVMStateInUse indicates that the VirtualMachineState PVC referenced by the
+	// virtual machine is already in use by another running virtual machine.
+	VirtualMachineStatusVMStateInUse VirtualMachinePrintableStatus = "ErrorVMStateInUse"
 )
 
 // VirtualMachineStartFailure tracks VMIs which failed to transition successfully
@@ -2176,6 +2248,8 @@ type VirtualMachineStatus struct {
 	SnapshotInProgress *string `json:"snapshotInProgress,omitempty"`
 	// RestoreInProgress is the name of the VirtualMachineRestore currently executing
 	RestoreInProgress *string `json:"restoreInProgress,omitempty"`
+	// BackupInProgress is the name of the VirtualMachineBackup currently executing
+	BackupInProgress *string `json:"backupInProgress,omitempty"`
 	// Created indicates if the virtual machine is created in the cluster
 	Created bool `json:"created,omitempty"`
 	// Ready indicates if the virtual machine is running and ready
@@ -2243,6 +2317,14 @@ type VirtualMachineStatus struct {
 	//+nullable
 	//+optional
 	PreferenceRef *InstancetypeStatusRef `json:"preferenceRef,omitempty"`
+
+	// VirtualMachineStateVolume tracks the live VirtualMachineState PVC
+	// (persistent UEFI, TPM and CBT state). It is the source of truth for the
+	// PVC name, which may differ from the referenced source after a migration.
+	// It is populated for both the declarative and the implicit paths.
+	// +nullable
+	// +optional
+	VirtualMachineStateVolume *VolumeStatus `json:"virtualMachineStateVolume,omitempty" optional:"true"`
 }
 
 type ControllerRevisionRef struct {
@@ -2318,6 +2400,7 @@ type VirtualMachineInstanceBackupStatus struct {
 	// Volumes lists the volumes included in the backup
 	// +optional
 	// +listType=atomic
+	// +kubebuilder:validation:MaxItems:=256
 	Volumes []VirtualMachineInstanceBackupVolumeInfo `json:"volumes,omitempty"`
 	// QuiesceStatus indicates whether filesystem freeze succeeded, failed, or was skipped.
 	// +optional
@@ -2329,6 +2412,10 @@ type VirtualMachineInstanceBackupStatus struct {
 type VirtualMachineInstanceBackupVolumeInfo struct {
 	// VolumeName is the volume name from VMI spec
 	VolumeName string `json:"volumeName"`
+	// Type is how the volume was backed up, either Full or Incremental.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self in ['Full', 'Incremental']",message="type must be Full or Incremental"
+	Type string `json:"type,omitempty"`
 }
 
 // ChangedBlockTrackingStatus represents the status of ChangedBlockTracking for a VM
@@ -3046,6 +3133,18 @@ type VirtualMachineInstanceFileSystem struct {
 // FreezeUnfreezeTimeout represent the time unfreeze will be triggered if guest was not unfrozen by unfreeze command
 type FreezeUnfreezeTimeout struct {
 	UnfreezeTimeout *metav1.Duration `json:"unfreezeTimeout"`
+}
+
+// SnapshotOverlayOptions names the utility volume the copy-on-write overlays
+// of an External mode VirtualMachineSnapshot are written to
+type SnapshotOverlayOptions struct {
+	// VolumeName is the utility volume attached to the VirtualMachineInstance
+	VolumeName string `json:"volumeName"`
+	// Volumes are the volumes the snapshot captures, the only ones put on overlays.
+	// Not used to commit the overlays.
+	// +optional
+	// +listType=atomic
+	Volumes []string `json:"volumes,omitempty"`
 }
 
 // VirtualMachineMemoryDumpRequest represent the memory dump request phase and info
@@ -3778,6 +3877,12 @@ type MigrationConfiguration struct {
 	// If set with Proxy, synchronization controllers require the migration0 interface at startup
 	// and will fail to start if it is missing.
 	Network *string `json:"network,omitempty"`
+	// AllowMigrationNetworkFallback specifies whether to fall back to the pod network when the
+	// configured migration network (Network) does not provide a usable IP. When false or unset,
+	// virt-handler and the synchronization controllers fail to start in that case. When true, they
+	// use the pod network instead. The value is read once at startup, so changing it rolls the
+	// virt-handler and synchronization-controller pods. Defaults to false.
+	AllowMigrationNetworkFallback *bool `json:"allowMigrationNetworkFallback,omitempty"`
 	// By default, the SELinux level of target virt-launcher pods is forced to the level of the source virt-launcher.
 	// When set to true, MatchSELinuxLevelOnMigration lets the CRI auto-assign a random level to the target.
 	// That will ensure the target virt-launcher doesn't share categories with another pod on the node.
@@ -3919,7 +4024,10 @@ const (
 	USBResourcePrefix  = "USB_RESOURCE"
 )
 
-// PermittedHostDevices holds information about devices allowed for passthrough
+// PermittedHostDevices holds information about devices allowed for passthrough.
+//
+// virt-handler exposes each entry as a device plugin. An entry that does not
+// set externalResourceProvider can be allocated only by virt-controller.
 type PermittedHostDevices struct {
 	// +listType=atomic
 	PciHostDevices []PciHostDevice `json:"pciHostDevices,omitempty"`
@@ -4109,6 +4217,9 @@ type ClusterProfilerResults struct {
 	ComponentResults map[string]ProfilerResult `json:"componentResults"`
 	Continue         string                    `json:"continue,omitempty"`
 }
+
+// DefaultClusterProfilerLabelSelector is used when ClusterProfilerRequest.LabelSelector is empty.
+const DefaultClusterProfilerLabelSelector = AppLabel + " in (virt-api,virt-controller,virt-handler,virt-operator)"
 
 type ClusterProfilerRequest struct {
 	LabelSelector string `json:"labelSelector,omitempty"`

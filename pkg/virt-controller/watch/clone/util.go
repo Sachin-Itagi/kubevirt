@@ -5,8 +5,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
-
 	corev1 "k8s.io/api/core/v1"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,18 +72,16 @@ func isInPhase(vmClone *clone.VirtualMachineClone, phase clone.VirtualMachineClo
 
 func generateSnapshot(vmClone *clone.VirtualMachineClone, sourceVM *v1.VirtualMachine) *snapshotv1.VirtualMachineSnapshot {
 	return &snapshotv1.VirtualMachineSnapshot{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      generateSnapshotName(vmClone.UID),
-			Namespace: sourceVM.Namespace,
-			OwnerReferences: []metav1.OwnerReference{
-				getCloneOwnerReference(vmClone.Name, vmClone.UID),
-			},
+		Name:      generateSnapshotName(vmClone.UID),
+		Namespace: sourceVM.Namespace,
+		OwnerReferences: []metav1.OwnerReference{
+			getCloneOwnerReference(vmClone.Name, vmClone.UID),
 		},
 		Spec: snapshotv1.VirtualMachineSnapshotSpec{
 			Source: corev1.TypedLocalObjectReference{
 				Kind:     vmKind,
 				Name:     sourceVM.Name,
-				APIGroup: pointer.P(kubevirtApiGroup),
+				APIGroup: new(kubevirtApiGroup),
 			},
 		},
 	}
@@ -104,12 +100,10 @@ func generateRestore(targetInfo *corev1.TypedLocalObjectReference, sourceVMName,
 	}
 
 	return &snapshotv1.VirtualMachineRestore{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      generateRestoreName(cloneUID),
-			Namespace: namespace,
-			OwnerReferences: []metav1.OwnerReference{
-				getCloneOwnerReference(cloneName, cloneUID),
-			},
+		Name:      generateRestoreName(cloneUID),
+		Namespace: namespace,
+		OwnerReferences: []metav1.OwnerReference{
+			getCloneOwnerReference(cloneName, cloneUID),
 		},
 		Spec: snapshotv1.VirtualMachineRestoreSpec{
 			Target:                     *targetInfo,
@@ -126,8 +120,8 @@ func getCloneOwnerReference(cloneName string, cloneUID types.UID) metav1.OwnerRe
 		Kind:               clone.VirtualMachineCloneKind.Kind,
 		Name:               cloneName,
 		UID:                cloneUID,
-		Controller:         pointer.P(true),
-		BlockOwnerDeletion: pointer.P(true),
+		Controller:         new(true),
+		BlockOwnerDeletion: new(true),
 	}
 }
 

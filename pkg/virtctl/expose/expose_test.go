@@ -224,7 +224,7 @@ var _ = Describe("Expose", func() {
 			BeforeEach(func() {
 				addPodNetworkWithPorts := func(spec *v1.VirtualMachineInstanceSpec) {
 					ports := []v1.Port{{Name: "a", Protocol: "TCP", Port: 80}, {Name: "b", Protocol: "UDP", Port: 81}}
-					spec.Networks = append(spec.Networks, v1.Network{Name: "pod", NetworkSource: v1.NetworkSource{Pod: &v1.PodNetwork{}}})
+					spec.Networks = append(spec.Networks, v1.Network{Name: "pod", Pod: &v1.PodNetwork{}})
 					spec.Domain.Devices.Interfaces = append(spec.Domain.Devices.Interfaces, v1.Interface{Name: "pod", Ports: ports})
 				}
 
@@ -250,6 +250,26 @@ var _ = Describe("Expose", func() {
 				Expect(service.Spec.Selector).To(HaveLen(1))
 				key, value := getSelectorKeyAndValue(resType, resName)
 				Expect(service.Spec.Selector).To(HaveKeyWithValue(key, value))
+				Expect(service.Spec.Ports).To(ConsistOf(
+					k8sv1.ServicePort{Name: "port-1", Protocol: "TCP", Port: 80},
+					k8sv1.ServicePort{Name: "port-2", Protocol: "UDP", Port: 81},
+				))
+			},
+				Entry("with VirtualMachineInstance", "vmi"),
+				Entry("with VirtualMachine", "vm"),
+				Entry("with VirtualMachineInstanceReplicaSet", "vmirs"),
+			)
+
+			DescribeTable("to create a service and warn that target-port is ignored without port", func(resType string) {
+				resName := getResName(resType)
+				_, errOut, err := testing.NewRepeatableVirtctlCommandWithOutAndErr(
+					expose.COMMAND_EXPOSE, resType, resName, "--name", serviceName, "--target-port", "8080",
+				)()
+				Expect(err).ToNot(HaveOccurred())
+				Expect(string(errOut)).To(ContainSubstring("--target-port is ignored without --port"))
+
+				service, err := kubeClient.CoreV1().Services(metav1.NamespaceDefault).Get(context.Background(), serviceName, metav1.GetOptions{})
+				Expect(err).ToNot(HaveOccurred())
 				Expect(service.Spec.Ports).To(ConsistOf(
 					k8sv1.ServicePort{Name: "port-1", Protocol: "TCP", Port: 80},
 					k8sv1.ServicePort{Name: "port-2", Protocol: "UDP", Port: 81},
@@ -320,8 +340,11 @@ var _ = Describe("Expose", func() {
 
 		DescribeTable("creating a service", func(resType string, targetPort string, expected intstr.IntOrString) {
 			resName := getResName(resType)
-			err := runCommand(resType, resName, "--name", serviceName, "--port", servicePortStr, "--target-port", targetPort)
+			_, errOut, err := testing.NewRepeatableVirtctlCommandWithOutAndErr(
+				expose.COMMAND_EXPOSE, resType, resName, "--name", serviceName, "--port", servicePortStr, "--target-port", targetPort,
+			)()
 			Expect(err).ToNot(HaveOccurred())
+			Expect(errOut).To(BeEmpty())
 
 			service, err := kubeClient.CoreV1().Services(metav1.NamespaceDefault).Get(context.Background(), serviceName, metav1.GetOptions{})
 			Expect(err).ToNot(HaveOccurred())
@@ -450,8 +473,8 @@ var _ = Describe("Expose", func() {
 					Kind:               expectedKind,
 					Name:               resName,
 					UID:                types.UID(getResUID(resType)),
-					Controller:         pointer.P(true),
-					BlockOwnerDeletion: pointer.P(false),
+					Controller:         new(true),
+					BlockOwnerDeletion: new(false),
 				},
 			))
 		},

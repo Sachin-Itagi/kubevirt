@@ -35,7 +35,6 @@ import (
 	v1 "kubevirt.io/api/core/v1"
 
 	"kubevirt.io/kubevirt/pkg/libvmi"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/tests/console"
 	"kubevirt.io/kubevirt/tests/flags"
 	"kubevirt.io/kubevirt/tests/framework/kubevirt"
@@ -50,7 +49,7 @@ var _ = Describe(SIG("Eviction", func() {
 	It("should not shutdown VM", func() {
 		vmi := libvmifact.NewAlpine(
 			libvmi.WithEvictionStrategy(v1.EvictionStrategyExternal),
-			libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+			libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 			libvmi.WithNetwork(v1.DefaultPodNetwork()),
 		)
 
@@ -76,15 +75,13 @@ var _ = Describe(SIG("Eviction", func() {
 				}
 
 				err := virtClient.CoreV1().Pods(pod.Namespace).EvictV1(ctx, &policy.Eviction{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      pod.Name,
-						Namespace: pod.Namespace,
-					},
+					Name:      pod.Name,
+					Namespace: pod.Namespace,
 					DeleteOptions: &metav1.DeleteOptions{
 						Preconditions: &metav1.Preconditions{
 							UID: &pod.UID,
 						},
-						GracePeriodSeconds: pointer.P(int64(0)),
+						GracePeriodSeconds: new(int64(0)),
 					},
 				})
 				if err != nil && !k8serrors.IsTooManyRequests(err) {
@@ -108,7 +105,7 @@ var _ = Describe(SIG("Eviction", func() {
 		)
 		Eventually(errors).WithTimeout(3 * time.Second).WithPolling(time.Second).
 			Should(Receive(MatchError(ContainSubstring("Eviction triggered evacuation of VMI"))))
-		for i := 0; i < 3; i++ {
+		for i := range 3 {
 			Eventually(errors).WithTimeout(3*time.Second).WithPolling(time.Second).
 				Should(Receive(MatchError(ContainSubstring("Evacuation in progress"))), fmt.Sprintf("Failed in iteration %d", i+1))
 

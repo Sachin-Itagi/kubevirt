@@ -40,12 +40,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
 	v1 "kubevirt.io/api/core/v1"
 	pluginv1alpha1 "kubevirt.io/api/plugin/v1alpha1"
 	clientgoapi "kubevirt.io/client-go/api"
@@ -65,6 +65,7 @@ import (
 	neterrors "kubevirt.io/kubevirt/pkg/network/errors"
 	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/safepath"
+	"kubevirt.io/kubevirt/pkg/storage/virtiofs"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	"kubevirt.io/kubevirt/pkg/util"
 	virtconfig "kubevirt.io/kubevirt/pkg/virt-config"
@@ -97,24 +98,23 @@ var _ = Describe("VirtualMachineInstance", func() {
 	var virtfakeClient *kubevirtfake.Clientset
 
 	var controller *VirtualMachineController
+	var arbiter *Arbiter
 	var mockQueue *testutils.MockWorkQueue[string]
 	var mockContainerDiskMounter *containerdisk.MockMounter
 	var mockHotplugVolumeMounter *hotplugvolume.MockVolumeMounter
 	var mockCgroupManager *cgroup.MockManager
+	var ghostRecordStore *virtcache.GhostRecordStore
 
 	var recorder *record.FakeRecorder
 
 	var sockFile string
+	var vmiShareDir string
 	var vmiTestUUID types.UID
 	var podTestUUID types.UID
 
 	const migratableNetworkBindingPlugin = "mig_plug"
 	const host = "master"
 	const interfaceName = "interface_name"
-
-	getCgroupManager = func(_ *v1.VirtualMachineInstance, _ string, _ hypervisor.HypervisorNodeInformation, _ bool) (cgroup.Manager, error) {
-		return mockCgroupManager, nil
-	}
 
 	BeforeEach(func() {
 		diskutils.MockDefaultOwnershipManager()
@@ -124,10 +124,10 @@ var _ = Describe("VirtualMachineInstance", func() {
 		DeferCleanup(os.RemoveAll, podsDir)
 		certDir := GinkgoT().TempDir()
 
-		vmiShareDir := GinkgoT().TempDir()
+		vmiShareDir = GinkgoT().TempDir()
 		ghostCacheDir := GinkgoT().TempDir()
 
-		_ = virtcache.InitializeGhostRecordCache(virtcache.NewIterableCheckpointManager(ghostCacheDir, GinkgoT().TempDir()))
+		ghostRecordStore = virtcache.InitializeGhostRecordCache(virtcache.NewIterableCheckpointManager(ghostCacheDir, GinkgoT().TempDir()))
 
 		Expect(os.MkdirAll(filepath.Join(vmiShareDir, "var", "run", "kubevirt"), 0755)).To(Succeed())
 
@@ -152,7 +152,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 		virtfakeClient = kubevirtfake.NewSimpleClientset()
 		ctrl := gomock.NewController(GinkgoT())
 		virtClient = kubecli.NewMockKubevirtClient(ctrl)
-		virtClient.EXPECT().VirtualMachineInstance(metav1.NamespaceDefault).Return(virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault)).AnyTimes()
+		virtClient.EXPECT().GeneratedKubeVirtClient().Return(virtfakeClient).AnyTimes()
 		kv := &v1.KubeVirtConfiguration{}
 		kv.NetworkConfiguration = &v1.NetworkConfiguration{Binding: map[string]v1.InterfaceBindingPlugin{
 			migratableNetworkBindingPlugin: {Migration: &v1.InterfaceBindingMigration{}},
@@ -181,15 +181,16 @@ var _ = Describe("VirtualMachineInstance", func() {
 		fakeDownwardMetricsManager := newFakeManager()
 
 		launcherClientManager := &launcherclients.MockLauncherClientManager{
-			Initialized: true,
+			Initialized:      true,
+			GhostRecordStore: ghostRecordStore,
 		}
 		fakeNodeInformer, _ := testutils.NewFakeInformerFor(&k8sv1.Node{})
 		fakeNodeStore := fakeNodeInformer.GetStore()
-		fakeBackupTrackerInformer, _ := testutils.NewFakeInformerFor(&backupv1.VirtualMachineBackupTracker{})
-		cbtHandler := NewCBTHandler(virtClient, fakeBackupTrackerInformer)
+		cbtHandler := NewCBTHandler()
 		mockQueue = testutils.NewMockWorkQueue(testutils.NewFrozenClockRateLimitingQueue("virt-handler-vm"))
 		controller, _ = NewVirtualMachineController(
 			mockQueue,
+			virtcontroller.NewUIDTrackingControllerExpectations(virtcontroller.NewControllerExpectations()),
 			recorder,
 			virtClient,
 			k8sfakeClient,
@@ -215,6 +216,10 @@ var _ = Describe("VirtualMachineInstance", func() {
 			container_disk.NewMounter(mockIsolationDetector, checkpoint.NewSimpleCheckpointManager(GinkgoT().TempDir(), GinkgoT().TempDir()), config),
 			mockHotplugVolumeMounter,
 		)
+		controller.getCgroupManager = func(_ *v1.VirtualMachineInstance, _ string, _ hypervisor.HypervisorNodeInformation, _ bool) (cgroup.Manager, error) {
+			return mockCgroupManager, nil
+		}
+		arbiter = newTestArbiter(controller.BaseController, map[role]vmiController{roleVM: controller})
 
 		vmiTestUUID = uuid.NewUUID()
 		podTestUUID = uuid.NewUUID()
@@ -259,7 +264,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 	}
 
 	sanityExecute := func() {
-		controllertesting.SanityExecute(controller, []cache.Store{
+		controllertesting.SanityExecute(arbiter, []cache.Store{
 			controller.domainStore, controller.vmiStore,
 		}, Default)
 	}
@@ -267,7 +272,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 	sanityExecuteNoDomain := func() {
 		// Don't check if the domain store is the same as we know there are some
 		// flows that will automatically delete an entry from the domain store.
-		controllertesting.SanityExecute(controller, []cache.Store{
+		controllertesting.SanityExecute(arbiter, []cache.Store{
 			controller.vmiStore,
 		}, Default)
 	}
@@ -743,6 +748,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.UID = vmiTestUUID
 			domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
 			domain.Status.Status = api.Running
+			domain.Spec.Metadata.KubeVirt.SnapshotOverlay = &api.SnapshotOverlayMetadata{Phase: api.SnapshotOverlayCommitting}
 
 			initGracePeriodHelper(1, vmi, domain)
 			metav1.Now()
@@ -796,6 +802,8 @@ var _ = Describe("VirtualMachineInstance", func() {
 			})
 
 			It("should force kill when grace period expired", func() {
+				domain.Status.Status = api.Paused
+				domain.Spec.Metadata.KubeVirt.SnapshotOverlay = &api.SnapshotOverlayMetadata{Phase: api.SnapshotOverlayCommitting}
 				initGracePeriodHelper(1, vmi, domain)
 				expired := metav1.Time{Time: time.Unix(time.Now().UTC().Unix()-3, 0)}
 				domain.Spec.Metadata.KubeVirt.GracePeriod.DeletionTimestamp = &expired
@@ -1586,6 +1594,52 @@ var _ = Describe("VirtualMachineInstance", func() {
 
 		})
 
+		Context("configureVirtioFS", func() {
+			const fsName = "test-fs"
+
+			var (
+				isolationResult isolation.IsolationResult
+				vmi             *v1.VirtualMachineInstance
+			)
+
+			BeforeEach(func() {
+				vmi = libvmi.New(withFilesystemDevice(fsName))
+				var err error
+				isolationResult, err = controller.podIsolationDetector.Detect(vmi)
+				Expect(err).ToNot(HaveOccurred())
+			})
+
+			It("returns waiting for socket error when the socket is missing within the timeout", func() {
+				controller.launcherClients.(*launcherclients.MockLauncherClientManager).ClientInfo.NotInitializedSince = time.Now()
+
+				err := controller.configureVirtioFS(vmi, isolationResult)
+				Expect(err).To(MatchError(ErrWaitingForVirtioFSSocket))
+			})
+
+			It("returns a real error when the socket is still missing after timeout", func() {
+				// set the initalizedSince to trigger the 1 minute timeout
+				controller.launcherClients.(*launcherclients.MockLauncherClientManager).ClientInfo.NotInitializedSince = time.Now().Add(-2 * time.Minute)
+
+				err := controller.configureVirtioFS(vmi, isolationResult)
+				Expect(err).To(MatchError(ContainSubstring("still not been created after one minute")))
+				Expect(err).ToNot(MatchError(ErrWaitingForVirtioFSSocket))
+			})
+
+			It("succeeds once the socket appears within the timeout", func() {
+				controller.launcherClients.(*launcherclients.MockLauncherClientManager).ClientInfo.NotInitializedSince = time.Now()
+
+				Expect(controller.configureVirtioFS(vmi, isolationResult)).To(MatchError(ErrWaitingForVirtioFSSocket))
+
+				sockPath := filepath.Join(vmiShareDir, virtiofs.VirtioFSSocketPath(fsName))
+				Expect(os.MkdirAll(filepath.Dir(sockPath), 0755)).To(Succeed())
+				f, err := os.Create(sockPath)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(f.Close()).To(Succeed())
+
+				Expect(controller.configureVirtioFS(vmi, isolationResult)).To(Succeed())
+			})
+		})
+
 		Context("reacting to a VMI with hotplug", func() {
 			It("should not sync if hotplug disks not ready", func() {
 				vmi := clientgoapi.NewMinimalVMI("testvmi")
@@ -1593,11 +1647,9 @@ var _ = Describe("VirtualMachineInstance", func() {
 				vmi.Status.Phase = v1.Scheduled
 				vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 					Name: "test",
-					VolumeSource: v1.VolumeSource{
-						DataVolume: &v1.DataVolumeSource{
-							Name:         "test",
-							Hotpluggable: true,
-						},
+					DataVolume: &v1.DataVolumeSource{
+						Name:         "test",
+						Hotpluggable: true,
 					},
 				})
 				vmi.Status.VolumeStatus = append(vmi.Status.VolumeStatus, v1.VolumeStatus{
@@ -1608,7 +1660,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 				mockHotplugVolumeMounter.EXPECT().Mount(gomock.Any(), mockCgroupManager).Return(nil)
 				mockHotplugVolumeMounter.EXPECT().IsMounted(vmi, "test", gomock.Any()).Return(false, nil)
 
-				controller.Execute()
+				arbiter.Execute()
 			})
 
 			It("should call mount if VMI is scheduled to run", func() {
@@ -1889,6 +1941,35 @@ var _ = Describe("VirtualMachineInstance", func() {
 				Entry("When target is unset", ""),
 			)
 
+			DescribeTable("should keep checking a hotplug volume until it settles", func(addVolume func(*v1.VirtualMachineInstance, *v1.VolumeStatus), phase v1.VolumePhase, mounted, expectRefresh bool) {
+				vmi := clientgoapi.NewMinimalVMI("testvmi")
+				vmi.UID = vmiTestUUID
+				volumeStatus := v1.VolumeStatus{
+					Name:          "test",
+					Phase:         phase,
+					HotplugVolume: &v1.HotplugVolumeStatus{AttachPodName: "testpod", AttachPodUID: "1234"},
+				}
+				addVolume(vmi, &volumeStatus)
+				specVolumes := sets.New[string]()
+				for _, volume := range vmi.Spec.Volumes {
+					specVolumes.Insert(volume.Name)
+				}
+				for _, volume := range vmi.Spec.UtilityVolumes {
+					specVolumes.Insert(volume.Name)
+				}
+				mockHotplugVolumeMounter.EXPECT().IsMounted(vmi, "test", gomock.Any()).Return(mounted, nil)
+
+				_, needsRefresh := controller.updateHotplugVolumeStatus(vmi, volumeStatus, specVolumes)
+				Expect(needsRefresh).To(Equal(expectRefresh))
+			},
+				Entry("utility volume that is mounted", withUtilityVolume, v1.HotplugVolumeMounted, true, false),
+				Entry("utility volume that is still attaching", withUtilityVolume, v1.HotplugVolumeAttachedToNode, false, true),
+				Entry("memory dump volume while the dump runs", withMemoryDumpVolume, v1.MemoryDumpVolumeInProgress, true, false),
+				Entry("memory dump volume once the dump completed", withMemoryDumpVolume, v1.MemoryDumpVolumeCompleted, true, false),
+				Entry("memory dump volume removed from the spec", withMemoryDumpStatusOnly, v1.MemoryDumpVolumeCompleted, true, true),
+				Entry("disk volume that is mounted but not attached to the domain yet", withDiskVolume, v1.HotplugVolumeMounted, true, true),
+			)
+
 			It("Should generate a ready event when target is assigned", func() {
 				vmi := clientgoapi.NewMinimalVMI("testvmi")
 				vmi.UID = vmiTestUUID
@@ -2108,6 +2189,109 @@ var _ = Describe("VirtualMachineInstance", func() {
 			sanityExecute()
 		})
 
+		It("should clean up orphaned VM for VMI that migrated to another node", func() {
+			vmi := clientgoapi.NewMinimalVMI("testvmi")
+			vmi.UID = vmiTestUUID
+			vmi.ObjectMeta.ResourceVersion = "1"
+			vmi.Status.Phase = v1.Running
+			vmi.Status.NodeName = "othernode"
+			vmi.Labels = make(map[string]string)
+			vmi.Labels[v1.NodeNameLabel] = "othernode"
+			now := metav1.Now()
+			// the target node acked the migration completion and took over the VMI
+			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
+				MigrationUID:   "testmigration",
+				SourceNode:     host,
+				TargetNode:     "othernode",
+				StartTimestamp: &now,
+				EndTimestamp:   &now,
+				Completed:      true,
+			}
+			sockFile = cmdclient.SocketFilePathOnHost("notexisingpoduid")
+			Expect(os.MkdirAll(filepath.Dir(sockFile), 0755)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(os.RemoveAll(filepath.Dir(sockFile))).To(Succeed())
+			})
+
+			Expect(ghostRecordStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
+
+			// the DeletionTimestamp makes getDomainFromCache report the domain
+			// as non-existing while still exposing its cached UID, which is
+			// the leftover local state the cleanup has to act on
+			domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+			domain.ObjectMeta.DeletionTimestamp = &now
+
+			addDomain(domain)
+			createVMI(vmi)
+			mockHotplugVolumeMounter.EXPECT().UnmountAll(gomock.Any(), mockCgroupManager).Return(nil)
+			sanityExecuteNoDomain()
+
+			Expect(ghostRecordStore.Exists(vmi.Namespace, vmi.Name)).To(BeFalse())
+			Expect(controller.domainStore.List()).To(BeEmpty())
+		})
+
+		It("should not clean up orphaned VM while a domain still exists on this node", func() {
+			vmi := clientgoapi.NewMinimalVMI("testvmi")
+			vmi.UID = vmiTestUUID
+			vmi.ObjectMeta.ResourceVersion = "1"
+			vmi.Status.Phase = v1.Running
+			vmi.Status.NodeName = "othernode"
+			vmi.Labels = make(map[string]string)
+			vmi.Labels[v1.NodeNameLabel] = "othernode"
+			now := metav1.Now()
+			// the migration is terminated and the target node took over the
+			// VMI, but this node still has a live domain (no DeletionTimestamp)
+			// in its cache, so the stale-state cleanup must not fire and tear
+			// it down
+			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
+				MigrationUID:   "testmigration",
+				SourceNode:     host,
+				TargetNode:     "othernode",
+				StartTimestamp: &now,
+				EndTimestamp:   &now,
+				Completed:      true,
+			}
+			Expect(ghostRecordStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
+
+			domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+
+			addDomain(domain)
+			createVMI(vmi)
+			sanityExecute()
+
+			// neither the domain nor the ghost record must have been cleaned up
+			Expect(ghostRecordStore.Exists(vmi.Namespace, vmi.Name)).To(BeTrue())
+			Expect(controller.domainStore.List()).To(HaveLen(1))
+		})
+
+		It("should not clean up orphaned VM while the vmi is migrating to this node", func() {
+			vmi := clientgoapi.NewMinimalVMI("testvmi")
+			vmi.UID = vmiTestUUID
+			vmi.ObjectMeta.ResourceVersion = "1"
+			vmi.Status.Phase = v1.Running
+			// during the migration the vmi is still owned by the source node
+			vmi.Status.NodeName = "othernode"
+			vmi.Labels = make(map[string]string)
+			vmi.Labels[v1.NodeNameLabel] = "othernode"
+			// this node is the migration target; the source has not started
+			// transferring yet, so the migration is not in progress and the
+			// freshly defined incoming domain carries no migration metadata
+			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
+				MigrationUID: "testmigration",
+				SourceNode:   "othernode",
+				TargetNode:   host,
+			}
+
+			domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+
+			addDomain(domain)
+			createVMI(vmi)
+			sanityExecute()
+
+			// the incoming target domain must not be torn down
+			Expect(controller.domainStore.List()).To(HaveLen(1))
+		})
+
 		It("should not try to migrate a vmi twice", func() {
 			vmi := clientgoapi.NewMinimalVMI("testvmi")
 			vmi.UID = vmiTestUUID
@@ -2153,8 +2337,8 @@ var _ = Describe("VirtualMachineInstance", func() {
 			// create a test block pvc
 			mode := k8sv1.PersistentVolumeBlock
 			testBlockPvc = &k8sv1.PersistentVolumeClaim{
-				TypeMeta:   metav1.TypeMeta{Kind: "PersistentVolumeClaim", APIVersion: "v1"},
-				ObjectMeta: metav1.ObjectMeta{Namespace: k8sv1.NamespaceDefault, Name: "testblock"},
+				Kind: "PersistentVolumeClaim", APIVersion: "v1",
+				Namespace: k8sv1.NamespaceDefault, Name: "testblock",
 				Spec: k8sv1.PersistentVolumeClaimSpec{
 					VolumeMode:  &mode,
 					AccessModes: []k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteMany},
@@ -2168,21 +2352,17 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "mydisk",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						Ephemeral: &v1.EphemeralVolumeSource{
-							PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
-								ClaimName: "testclaim",
-							},
+					Ephemeral: &v1.EphemeralVolumeSource{
+						PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testclaim",
 						},
 					},
 				},
@@ -2198,21 +2378,16 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "mydisk",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testblock",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testblock"},
 				},
 			}
 			vmi.Status.VolumeStatus = []v1.VolumeStatus{
@@ -2235,21 +2410,16 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "mydisk",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testblock",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testblock"},
 				},
 			}
 
@@ -2274,20 +2444,16 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "mydisk",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						DataVolume: &v1.DataVolumeSource{
-							Name: "testblock",
-						},
+					DataVolume: &v1.DataVolumeSource{
+						Name: "testblock",
 					},
 				},
 			}
@@ -2313,37 +2479,28 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "mydisk",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 				{
 					Name: "mydisk1",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testblock",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testblock"},
 				},
 				{
 					Name: "myvolume1",
-					VolumeSource: v1.VolumeSource{
-						Ephemeral: &v1.EphemeralVolumeSource{
-							PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
-								ClaimName: "testclaim",
-							},
+					Ephemeral: &v1.EphemeralVolumeSource{
+						PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testclaim",
 						},
 					},
 				},
@@ -2368,39 +2525,30 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "mydisk",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 				{
 					Name: "mydisk1",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume1",
-					VolumeSource: v1.VolumeSource{
-						Ephemeral: &v1.EphemeralVolumeSource{
-							PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
-								ClaimName: "testclaim",
-							},
+					Ephemeral: &v1.EphemeralVolumeSource{
+						PersistentVolumeClaim: &k8sv1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testclaim",
 						},
 					},
 				},
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testblock",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testblock"},
 				},
 			}
 			vmi.Status.VolumeStatus = []v1.VolumeStatus{
@@ -2423,23 +2571,19 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "myvolume",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						HostDisk: &v1.HostDisk{
-							Path:     "/var/run/kubevirt-private/vmi-disks/volume3/disk.img",
-							Type:     v1.HostDiskExistsOrCreate,
-							Capacity: resource.MustParse("1Gi"),
-							Shared:   &_true,
-						},
+					HostDisk: &v1.HostDisk{
+						Path:     "/var/run/kubevirt-private/vmi-disks/volume3/disk.img",
+						Type:     v1.HostDiskExistsOrCreate,
+						Capacity: resource.MustParse("1Gi"),
+						Shared:   &_true,
 					},
 				},
 			}
@@ -2455,42 +2599,34 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = []v1.Disk{
 				{
 					Name: "mydisk",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 				{
 					Name: "mydisk1",
-					DiskDevice: v1.DiskDevice{
-						Disk: &v1.DiskTarget{
-							Bus: v1.DiskBusVirtio,
-						},
+					Disk: &v1.DiskTarget{
+						Bus: v1.DiskBusVirtio,
 					},
 				},
 			}
 			vmi.Spec.Volumes = []v1.Volume{
 				{
 					Name: "myvolume",
-					VolumeSource: v1.VolumeSource{
-						HostDisk: &v1.HostDisk{
-							Path:     "/var/run/kubevirt-private/vmi-disks/volume3/disk.img",
-							Type:     v1.HostDiskExistsOrCreate,
-							Capacity: resource.MustParse("1Gi"),
-							Shared:   &_true,
-						},
+					HostDisk: &v1.HostDisk{
+						Path:     "/var/run/kubevirt-private/vmi-disks/volume3/disk.img",
+						Type:     v1.HostDiskExistsOrCreate,
+						Capacity: resource.MustParse("1Gi"),
+						Shared:   &_true,
 					},
 				},
 				{
 					Name: "myvolume1",
-					VolumeSource: v1.VolumeSource{
-						HostDisk: &v1.HostDisk{
-							Path:     "/var/run/kubevirt-private/vmi-disks/volume31/disk.img",
-							Type:     v1.HostDiskExistsOrCreate,
-							Capacity: resource.MustParse("1Gi"),
-							Shared:   &_false,
-						},
+					HostDisk: &v1.HostDisk{
+						Path:     "/var/run/kubevirt-private/vmi-disks/volume31/disk.img",
+						Type:     v1.HostDiskExistsOrCreate,
+						Capacity: resource.MustParse("1Gi"),
+						Shared:   &_false,
 					},
 				},
 			}
@@ -2558,6 +2694,20 @@ var _ = Describe("VirtualMachineInstance", func() {
 
 		Context("Filesystem Devices", func() {
 			const errorMsg = "cannot migrate VMI: PVC %s is not shared, live migration requires that all PVCs must be shared (using ReadWriteMany access mode)"
+
+			It("should not be allowed to live-migrate while the disks are on snapshot overlays", func() {
+				vmi := libvmi.New()
+				vmi.Status.Conditions = append(vmi.Status.Conditions, v1.VirtualMachineInstanceCondition{
+					Type:   v1.VirtualMachineInstanceOverlaySnapshotActive,
+					Status: k8sv1.ConditionTrue,
+					Reason: v1.VirtualMachineInstanceReasonOverlaysReady,
+				})
+
+				condition, _ := controller.calculateLiveMigrationCondition(vmi)
+				Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsMigratable))
+				Expect(condition.Status).To(Equal(k8sv1.ConditionFalse))
+				Expect(condition.Reason).To(Equal(v1.VirtualMachineInstanceReasonSnapshotOverlaysNotMigratable))
+			})
 
 			It("should be allowed to live-migrate if the VMI uses virtiofs", func() {
 				vmi := libvmi.New(withFilesystemDevice("VIRTIOFS"))
@@ -2851,6 +3001,72 @@ var _ = Describe("VirtualMachineInstance", func() {
 			Expect(condition.Reason).To(Equal(v1.VirtualMachineInstanceReasonSecureExecutionNotMigratable))
 		})
 
+		enableCPUDRAGate := func() {
+			config, _, _ := testutils.NewFakeClusterConfigUsingKVConfig(&v1.KubeVirtConfiguration{
+				DeveloperConfiguration: &v1.DeveloperConfiguration{
+					FeatureGates: []string{featuregate.CPUsWithDRAGate},
+				},
+			})
+			controller.clusterConfig = config
+		}
+
+		It("should not be allowed to live-migrate if the VMI takes its CPUs from DRA", func() {
+			vmi := clientgoapi.NewMinimalVMI("testvmi")
+			vmi.Spec.Domain.CPU = &v1.CPU{Cores: 2, DedicatedCPUPlacement: true}
+			enableCPUDRAGate()
+
+			condition, isBlockMigration := controller.calculateLiveMigrationCondition(vmi)
+			Expect(isBlockMigration).To(BeFalse())
+			Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsMigratable))
+			Expect(condition.Status).To(Equal(k8sv1.ConditionFalse))
+			Expect(condition.Reason).To(Equal(v1.VirtualMachineInstanceReasonCPUDRANotMigratable))
+
+			storageCondition := controller.calculateLiveStorageMigrationCondition(vmi)
+			Expect(storageCondition.Status).To(Equal(k8sv1.ConditionFalse))
+			Expect(storageCondition.Message).To(ContainSubstring(cpuDRANotMigratableMessage))
+		})
+
+		It("should be allowed to live-migrate a dedicated CPU VMI while the CPU DRA gate is off", func() {
+			vmi := clientgoapi.NewMinimalVMI("testvmi")
+			vmi.Spec.Domain.CPU = &v1.CPU{Cores: 2, DedicatedCPUPlacement: true}
+
+			condition, isBlockMigration := controller.calculateLiveMigrationCondition(vmi)
+			Expect(isBlockMigration).To(BeFalse())
+			Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsMigratable))
+			Expect(condition.Status).To(Equal(k8sv1.ConditionTrue))
+			Expect(controller.calculateLiveStorageMigrationCondition(vmi).Status).To(Equal(k8sv1.ConditionTrue))
+		})
+
+		It("should be allowed to live-migrate a shared CPU VMI while the CPU DRA gate is on", func() {
+			vmi := clientgoapi.NewMinimalVMI("testvmi")
+			vmi.Spec.Domain.CPU = &v1.CPU{Cores: 2}
+			enableCPUDRAGate()
+
+			condition, isBlockMigration := controller.calculateLiveMigrationCondition(vmi)
+			Expect(isBlockMigration).To(BeFalse())
+			Expect(condition.Status).To(Equal(k8sv1.ConditionTrue))
+			Expect(controller.calculateLiveStorageMigrationCondition(vmi).Status).To(Equal(k8sv1.ConditionTrue))
+		})
+
+		It("should be allowed to live-migrate a NUMA passthrough VMI that predates the CPU DRA gate", func() {
+			// virt-api rejects this combination while the gate is on, so it only arises for a VMI
+			// created before the gate was turned on. CPUsFromDRA excludes NUMA
+			// passthrough, so such a VMI keeps kubelet pinning its CPUs and CPU DRA must not block
+			// its migration.
+			vmi := clientgoapi.NewMinimalVMI("testvmi")
+			vmi.Spec.Domain.CPU = &v1.CPU{
+				Cores:                 2,
+				DedicatedCPUPlacement: true,
+				NUMA:                  &v1.NUMA{GuestMappingPassthrough: &v1.NUMAGuestMappingPassthrough{}},
+			}
+			enableCPUDRAGate()
+
+			condition, isBlockMigration := controller.calculateLiveMigrationCondition(vmi)
+			Expect(isBlockMigration).To(BeFalse())
+			Expect(condition.Status).To(Equal(k8sv1.ConditionTrue))
+			Expect(controller.calculateLiveStorageMigrationCondition(vmi).Status).To(Equal(k8sv1.ConditionTrue))
+		})
+
 		It("should not be allowed to live-migrate if the VMI uses TDX", func() {
 			vmi := clientgoapi.NewMinimalVMI("testvmi")
 			vmi.Spec.Domain.LaunchSecurity = &v1.LaunchSecurity{
@@ -2870,11 +3086,9 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks,
 				v1.Disk{
 					Name: "scsi0",
-					DiskDevice: v1.DiskDevice{
-						LUN: &v1.LunTarget{
-							Bus:         "scsi",
-							Reservation: true,
-						},
+					LUN: &v1.LunTarget{
+						Bus:         "scsi",
+						Reservation: true,
 					},
 				})
 			condition, isBlockMigration := controller.calculateLiveMigrationCondition(vmi)
@@ -2889,11 +3103,9 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks,
 				v1.Disk{
 					Name: "scsi0",
-					DiskDevice: v1.DiskDevice{
-						LUN: &v1.LunTarget{
-							Bus:         "scsi",
-							Reservation: true,
-						},
+					LUN: &v1.LunTarget{
+						Bus:         "scsi",
+						Reservation: true,
 					},
 				})
 			condition := controller.calculateLiveStorageMigrationCondition(vmi)
@@ -2903,22 +3115,80 @@ var _ = Describe("VirtualMachineInstance", func() {
 			Expect(condition.Message).To(ContainSubstring("SCSI persistent reservation"))
 		})
 
+		Context("with a declarative VirtualMachineState", func() {
+			vmiWithVMState := func(template *k8sv1.PersistentVolumeClaimTemplate, accessModes ...k8sv1.PersistentVolumeAccessMode) *v1.VirtualMachineInstance {
+				vmi := clientgoapi.NewMinimalVMI("testvmi")
+				vmi.Spec.VirtualMachineState = &v1.VirtualMachineStateSpec{
+					Source:              &v1.VirtualMachineStateSource{Name: "vmstate-pvc"},
+					VolumeClaimTemplate: template,
+				}
+				if len(accessModes) > 0 {
+					vmi.Status.VirtualMachineStateVolume = &v1.VolumeStatus{
+						PersistentVolumeClaimInfo: &v1.PersistentVolumeClaimInfo{AccessModes: accessModes},
+					}
+				}
+				return vmi
+			}
+
+			It("should not be allowed to live-migrate an RWO VirtualMachineState PVC referenced through source only", func() {
+				vmi := vmiWithVMState(nil, k8sv1.ReadWriteOnce)
+
+				condition, isBlockMigration := controller.calculateLiveMigrationCondition(vmi)
+				Expect(isBlockMigration).To(BeFalse())
+				Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsMigratable))
+				Expect(condition.Status).To(Equal(k8sv1.ConditionFalse))
+				Expect(condition.Reason).To(Equal(v1.VirtualMachineInstanceReasonVirtualMachineStateNotMigratable))
+			})
+
+			It("should not be allowed to live-migrate while the VirtualMachineState access mode is unknown", func() {
+				vmi := vmiWithVMState(nil)
+
+				condition, _ := controller.calculateLiveMigrationCondition(vmi)
+				Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsMigratable))
+				Expect(condition.Status).To(Equal(k8sv1.ConditionFalse))
+				Expect(condition.Reason).To(Equal(v1.VirtualMachineInstanceReasonVirtualMachineStateNotMigratable))
+			})
+
+			It("should be allowed to live-migrate a RWX VirtualMachineState PVC referenced through source only", func() {
+				vmi := vmiWithVMState(nil, k8sv1.ReadWriteMany)
+
+				condition, _ := controller.calculateLiveMigrationCondition(vmi)
+				Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsMigratable))
+				Expect(condition.Status).To(Equal(k8sv1.ConditionTrue))
+			})
+
+			It("should be allowed to live-migrate an RWO VirtualMachineState PVC backed by a volumeClaimTemplate", func() {
+				vmi := vmiWithVMState(&k8sv1.PersistentVolumeClaimTemplate{}, k8sv1.ReadWriteOnce)
+
+				condition, _ := controller.calculateLiveMigrationCondition(vmi)
+				Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsMigratable))
+				Expect(condition.Status).To(Equal(k8sv1.ConditionTrue))
+			})
+
+			It("should not be allowed to storage-migrate an RWO VirtualMachineState PVC referenced through source only", func() {
+				vmi := vmiWithVMState(nil, k8sv1.ReadWriteOnce)
+
+				condition := controller.calculateLiveStorageMigrationCondition(vmi)
+				Expect(condition.Type).To(Equal(v1.VirtualMachineInstanceIsStorageLiveMigratable))
+				Expect(condition.Status).To(Equal(k8sv1.ConditionFalse))
+				Expect(condition.Message).To(ContainSubstring("VirtualMachineState"))
+			})
+		})
+
 		Context("with network configuration", func() {
 			It("should block migration for bridge binding assigned to the pod network", func() {
 				vmi := clientgoapi.NewMinimalVMI("testvmi")
 
 				vmi.Spec.Networks = []v1.Network{
 					{
-						Name:          interfaceName,
-						NetworkSource: v1.NetworkSource{Pod: &v1.PodNetwork{}},
+						Name: interfaceName,
+						Pod:  &v1.PodNetwork{},
 					},
 				}
 				vmi.Spec.Domain.Devices.Interfaces = []v1.Interface{
 					{
-						Name: interfaceName,
-						InterfaceBindingMethod: v1.InterfaceBindingMethod{
-							Bridge: &v1.InterfaceBridge{},
-						},
+						Name:   interfaceName,
+						Bridge: &v1.InterfaceBridge{},
 					},
 				}
 
@@ -2931,16 +3201,14 @@ var _ = Describe("VirtualMachineInstance", func() {
 
 				vmi.Spec.Networks = []v1.Network{
 					{
-						Name:          interfaceName,
-						NetworkSource: v1.NetworkSource{Pod: &v1.PodNetwork{}},
+						Name: interfaceName,
+						Pod:  &v1.PodNetwork{},
 					},
 				}
 				vmi.Spec.Domain.Devices.Interfaces = []v1.Interface{
 					{
-						Name: interfaceName,
-						InterfaceBindingMethod: v1.InterfaceBindingMethod{
-							Masquerade: &v1.InterfaceMasquerade{},
-						},
+						Name:       interfaceName,
+						Masquerade: &v1.InterfaceMasquerade{},
 					},
 				}
 
@@ -2954,16 +3222,14 @@ var _ = Describe("VirtualMachineInstance", func() {
 
 				vmi.Spec.Networks = []v1.Network{
 					{
-						Name:          interfaceName,
-						NetworkSource: v1.NetworkSource{Multus: &v1.MultusNetwork{}},
+						Name:   interfaceName,
+						Multus: &v1.MultusNetwork{},
 					},
 				}
 				vmi.Spec.Domain.Devices.Interfaces = []v1.Interface{
 					{
-						Name: interfaceName,
-						InterfaceBindingMethod: v1.InterfaceBindingMethod{
-							Bridge: &v1.InterfaceBridge{},
-						},
+						Name:   interfaceName,
+						Bridge: &v1.InterfaceBridge{},
 					},
 				}
 
@@ -2976,11 +3242,11 @@ var _ = Describe("VirtualMachineInstance", func() {
 			const volumeAndDiskName = "volume-disk-name"
 
 			getCDRomDisk := func(isReadOnly *bool) v1.Disk {
-				return v1.Disk{Name: volumeAndDiskName, DiskDevice: v1.DiskDevice{CDRom: &v1.CDRomTarget{ReadOnly: isReadOnly}}}
+				return v1.Disk{Name: volumeAndDiskName, CDRom: &v1.CDRomTarget{ReadOnly: isReadOnly}}
 			}
 
 			getContainerDiskVolume := func() v1.Volume {
-				return v1.Volume{Name: volumeAndDiskName, VolumeSource: v1.VolumeSource{ContainerDisk: &v1.ContainerDiskSource{}}}
+				return v1.Volume{Name: volumeAndDiskName, ContainerDisk: &v1.ContainerDiskSource{}}
 			}
 
 			DescribeTable("using", func(disk v1.Disk, volume v1.Volume, migrationMethod v1.VirtualMachineInstanceMigrationMethod) {
@@ -3002,14 +3268,14 @@ var _ = Describe("VirtualMachineInstance", func() {
 				}
 			},
 				Entry("CDROM", getCDRomDisk(nil), getContainerDiskVolume(), v1.LiveMigration),
-				Entry("CDROM with read-only=true", getCDRomDisk(pointer.P(true)), getContainerDiskVolume(), v1.LiveMigration),
-				Entry("CDROM with read-only=false", getCDRomDisk(pointer.P(false)), getContainerDiskVolume(), v1.BlockMigration),
+				Entry("CDROM with read-only=true", getCDRomDisk(new(true)), getContainerDiskVolume(), v1.LiveMigration),
+				Entry("CDROM with read-only=false", getCDRomDisk(new(false)), getContainerDiskVolume(), v1.BlockMigration),
 			)
 		})
 
 		It("HyperV reenlightenment shouldn't be migratable when tsc frequency is missing", func() {
 			vmi := clientgoapi.NewMinimalVMI("testvmi")
-			vmi.Spec.Domain.Features = &v1.Features{Hyperv: &v1.FeatureHyperv{Reenlightenment: &v1.FeatureState{Enabled: pointer.P(true)}}}
+			vmi.Spec.Domain.Features = &v1.Features{Hyperv: &v1.FeatureHyperv{Reenlightenment: &v1.FeatureState{Enabled: new(true)}}}
 			vmi.Status.TopologyHints = nil
 
 			cond, _ := controller.calculateLiveMigrationCondition(vmi)
@@ -3020,7 +3286,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 
 		It("HyperV passthrough shouldn't be migratable", func() {
 			vmi := clientgoapi.NewMinimalVMI("testvmi")
-			vmi.Spec.Domain.Features = &v1.Features{HypervPassthrough: &v1.HyperVPassthrough{Enabled: pointer.P(true)}}
+			vmi.Spec.Domain.Features = &v1.Features{HypervPassthrough: &v1.HyperVPassthrough{Enabled: new(true)}}
 
 			cond, _ := controller.calculateLiveMigrationCondition(vmi)
 			Expect(cond).ToNot(BeNil())
@@ -3033,10 +3299,8 @@ var _ = Describe("VirtualMachineInstance", func() {
 			vmi := clientgoapi.NewMinimalVMI("testvmi")
 			vmi.Spec.UtilityVolumes = []v1.UtilityVolume{
 				{
-					Name: "test-utility-volume",
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-						ClaimName: "test-pvc",
-					},
+					Name:      "test-utility-volume",
+					ClaimName: "test-pvc",
 				},
 			}
 
@@ -3214,7 +3478,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 
 			updatedVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), vmi.Name, metav1.GetOptions{})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(updatedVMI.Status.Memory.GuestCurrent).To(Equal(pointer.P(resource.MustParse("512Ki"))))
+			Expect(updatedVMI.Status.Memory.GuestCurrent).To(Equal(new(resource.MustParse("512Ki"))))
 		})
 	})
 
@@ -3344,6 +3608,43 @@ var _ = Describe("VirtualMachineInstance", func() {
 		})
 	})
 
+	Context("on taking a VMI back from the migration source controller", func() {
+		It("should stop the source migration proxy once the migration is done", func() {
+			proxy := &stubProxyCleaner{}
+			controller.migrationProxy = proxy
+
+			By("Creating a source VMI whose migration failed, so the guest keeps running here")
+			vmi := libvmi.New(libvmi.WithUID(vmiTestUUID), libvmi.WithNamespace(metav1.NamespaceDefault), libvmi.WithName("testvmi"))
+			vmi.Status.Phase = v1.Running
+			vmi.Status.NodeName = host
+			vmi.Labels = map[string]string{v1.NodeNameLabel: host}
+			now := metav1.Now()
+			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
+				SourceNode:     host,
+				TargetNode:     "othernode",
+				MigrationUID:   "123",
+				StartTimestamp: &now,
+				EndTimestamp:   &now,
+				Failed:         true,
+				Completed:      true,
+			}
+
+			// An Unknown domain makes sync() return straight away: the hand-back is what
+			// this spec is about, not what the VM controller does afterwards.
+			domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+			domain.Status.Status = api.Unknown
+			addVMI(vmi, domain)
+
+			Expect(migrationRole(vmi, true, domain, host)).To(Equal(roleVM),
+				"sanity: a finished migration belongs to the vm controller again")
+
+			sanityExecute()
+
+			Expect(proxy.stoppedSources).To(ConsistOf(string(vmiTestUUID)),
+				"nothing else stops the source proxy while the guest keeps running here")
+		})
+	})
+
 	Context("on VM stop / VMI delete during migration", func() {
 		It("should kill the VM", func() {
 			By("Creating a migrating VMI with a domain in failed post-copy migration state")
@@ -3406,33 +3707,33 @@ var _ = Describe("VirtualMachineInstance", func() {
 
 			// TargetState's Sync/Node addresses keep IsMigrationSource() true forever; an
 			// EndTimestamp flips the migration from "in progress" to "completed".
+			// An ended migration is always a terminal one: failPostMigration and the
+			// target's finalization set EndTimestamp together with Completed/Failed.
 			decentralizedMigrationState := func(end *metav1.Time) *v1.VirtualMachineInstanceMigrationState {
 				return &v1.VirtualMachineInstanceMigrationState{
 					StartTimestamp: &start,
 					EndTimestamp:   end,
+					Completed:      end != nil,
+					Failed:         end != nil && finalPhase == v1.Failed,
 					SourceNode:     host,
 					MigrationUID:   migrationUID,
 					SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-						VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-							Node:         host,
-							MigrationUID: migrationUID,
-						},
+						Node:         host,
+						MigrationUID: migrationUID,
 					},
 					TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-						VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-							Node:         "targetnode",
-							MigrationUID: migrationUID,
-							SyncAddress:  &targetSyncAddr,
-						},
-						NodeAddress: &targetNodeAddr,
+						Node:         "targetnode",
+						MigrationUID: migrationUID,
+						SyncAddress:  &targetSyncAddr,
+						NodeAddress:  &targetNodeAddr,
 					},
 				}
 			}
 
 			// Model the record the source virt-launcher added on start (GetLauncherClient).
 			By("Planting the SOURCE ghost record, as the source virt-launcher would have")
-			Expect(virtcache.GhostRecordGlobalStore.Add(vmiNs, vmiName, sockFile, sourceUID)).To(Succeed())
-			Expect(virtcache.GhostRecordGlobalStore.Exists(vmiNs, vmiName)).To(BeTrue(),
+			Expect(ghostRecordStore.Add(vmiNs, vmiName, sockFile, sourceUID)).To(Succeed())
+			Expect(ghostRecordStore.Exists(vmiNs, vmiName)).To(BeTrue(),
 				"sanity: the source ghost record must exist before we reconcile")
 
 			// --- STEP 1: source Running, migration in progress --------------------
@@ -3457,7 +3758,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 			addVMI(vmi, domain)
 
 			sanityExecute()
-			Expect(virtcache.GhostRecordGlobalStore.Exists(vmiNs, vmiName)).To(BeTrue(),
+			Expect(ghostRecordStore.Exists(vmiNs, vmiName)).To(BeTrue(),
 				"a migration in progress must not disturb the source ghost record")
 
 			// --- STEP 2: guest migrates away; source domain is UNDEFINED ----------
@@ -3486,8 +3787,8 @@ var _ = Describe("VirtualMachineInstance", func() {
 			sanityExecuteNoDomain()
 
 			// --- STEP 3: the same-name / new-UID receiver tries to register -------
-			leaked := virtcache.GhostRecordGlobalStore.Exists(vmiNs, vmiName)
-			addErr := virtcache.GhostRecordGlobalStore.Add(vmiNs, vmiName, receiverSocket, receiverUID)
+			leaked := ghostRecordStore.Exists(vmiNs, vmiName)
+			addErr := ghostRecordStore.Add(vmiNs, vmiName, receiverSocket, receiverUID)
 
 			Expect(addErr).ToNot(HaveOccurred(),
 				"the same-name / new-UID receiver must be able to register its ghost record; "+
@@ -3503,6 +3804,7 @@ var _ = Describe("VirtualMachineInstance", func() {
 			Entry("when the migration source failed", v1.Failed),
 		)
 	})
+
 	Context("launcher client verification in sync", func() {
 		It("should set domainAlive to false when GetVerifiedLauncherClient fails", func() {
 			vmi := libvmi.New(
@@ -3937,10 +4239,8 @@ func NewScheduledVMIWithContainerDisk(vmiUID types.UID, podUID types.UID, hostna
 	vmi := NewScheduledVMI(vmiUID, podUID, hostname)
 
 	vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-		Name: "test",
-		VolumeSource: v1.VolumeSource{
-			ContainerDisk: testutils.NewFakeContainerDiskSource(),
-		},
+		Name:          "test",
+		ContainerDisk: testutils.NewFakeContainerDiskSource(),
 	})
 	return vmi
 }
@@ -3962,6 +4262,19 @@ func NewRunningVMI(vmiUID types.UID, podUID types.UID, hostname string) *v1.Virt
 
 	vmi = addActivePods(vmi, podUID, hostname)
 	return vmi
+}
+
+type stubProxyCleaner struct {
+	stoppedSources []string
+	stoppedTargets []string
+}
+
+func (p *stubProxyCleaner) StopSourceListener(key string) {
+	p.stoppedSources = append(p.stoppedSources, key)
+}
+
+func (p *stubProxyCleaner) StopTargetListener(key string) {
+	p.stoppedTargets = append(p.stoppedTargets, key)
 }
 
 type netConfStub struct {
@@ -4068,3 +4381,37 @@ var _ = Describe("detectDiskWriteLockError", func() {
 		Expect(msg).To(ContainSubstring(expectedSubstr))
 	})
 })
+
+func withUtilityVolume(vmi *v1.VirtualMachineInstance, volumeStatus *v1.VolumeStatus) {
+	vmi.Spec.UtilityVolumes = append(vmi.Spec.UtilityVolumes, v1.UtilityVolume{
+		Name:      volumeStatus.Name,
+		ClaimName: volumeStatus.Name,
+	})
+}
+
+func withMemoryDumpVolume(vmi *v1.VirtualMachineInstance, volumeStatus *v1.VolumeStatus) {
+	vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
+		Name: volumeStatus.Name,
+		MemoryDump: &v1.MemoryDumpVolumeSource{
+			PersistentVolumeClaimVolumeSource: v1.PersistentVolumeClaimVolumeSource{
+				PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{ClaimName: volumeStatus.Name},
+				Hotpluggable:                      true,
+			},
+		},
+	})
+	withMemoryDumpStatusOnly(vmi, volumeStatus)
+}
+
+func withMemoryDumpStatusOnly(_ *v1.VirtualMachineInstance, volumeStatus *v1.VolumeStatus) {
+	volumeStatus.MemoryDumpVolume = &v1.DomainMemoryDumpInfo{ClaimName: volumeStatus.Name}
+}
+
+func withDiskVolume(vmi *v1.VirtualMachineInstance, volumeStatus *v1.VolumeStatus) {
+	vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
+		Name: volumeStatus.Name,
+		PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+			ClaimName:    volumeStatus.Name,
+			Hotpluggable: true,
+		},
+	})
+}

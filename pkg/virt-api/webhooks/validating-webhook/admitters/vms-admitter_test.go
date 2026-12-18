@@ -106,19 +106,13 @@ var _ = Describe("Validating VM Admitter", func() {
 		dataSourceInformer, _ = testutils.NewFakeInformerFor(&cdiv1.DataSource{})
 		namespaceInformer, _ = testutils.NewFakeInformerFor(&k8sv1.Namespace{})
 		ns1 := &k8sv1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "ns1",
-			},
+			Name: "ns1",
 		}
 		ns2 := &k8sv1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "ns2",
-			},
+			Name: "ns2",
 		}
 		ns3 := &k8sv1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "ns3",
-			},
+			Name: "ns3",
 		}
 		Expect(namespaceInformer.GetStore().Add(ns1)).To(Succeed())
 		Expect(namespaceInformer.GetStore().Add(ns2)).To(Succeed())
@@ -151,9 +145,8 @@ var _ = Describe("Validating VM Admitter", func() {
 			RunStrategy: pointer.P(v1.RunStrategyHalted),
 			Template:    &v1.VirtualMachineInstanceTemplateSpec{Spec: newBaseVmi().Spec},
 		}}
-		volume := v1.Volume{Name: "containerpath", VolumeSource: v1.VolumeSource{
-			ContainerPath: &v1.ContainerPathVolumeSource{Path: "/run/secrets/test"},
-		}}
+		volume := v1.Volume{Name: "containerpath",
+			ContainerPath: &v1.ContainerPathVolumeSource{Path: "/run/secrets/test"}}
 		filesystem := v1.Filesystem{Name: "containerpath", Virtiofs: &v1.FilesystemVirtiofs{}}
 		oldVM := vm.DeepCopy()
 		if previouslyUsed {
@@ -204,7 +197,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 			vm := &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					Running: pointer.P(false),
+					Running: new(false),
 					Template: &v1.VirtualMachineInstanceTemplateSpec{
 						Spec: vmi.Spec,
 					},
@@ -241,7 +234,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			})
 			vm := &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					Running: pointer.P(false),
+					Running: new(false),
 					Template: &v1.VirtualMachineInstanceTemplateSpec{
 						Spec: vmi.Spec,
 					},
@@ -258,18 +251,16 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 			vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{Name: "testdisk"})
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource(),
-				},
+				Name:          "testdisk",
+				ContainerDisk: testutils.NewFakeContainerDiskSource(),
 			})
 			vmi.Spec.Domain.Devices.GPUs = []v1.GPU{
-				{Name: "gpu0", DeviceName: "vendor.com/gpu0", VirtualGPUOptions: &v1.VGPUOptions{Display: &v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{}}}},
-				{Name: "gpu1", DeviceName: "vendor.com/gpu1", VirtualGPUOptions: &v1.VGPUOptions{Display: &v1.VGPUDisplayOptions{Enabled: pointer.P(true), RamFB: &v1.FeatureState{}}}},
+				{Name: "gpu0", DeviceName: "vendor.com/gpu0", VirtualGPUOptions: &v1.VGPUOptions{Display: &v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{}}}},
+				{Name: "gpu1", DeviceName: "vendor.com/gpu1", VirtualGPUOptions: &v1.VGPUOptions{Display: &v1.VGPUDisplayOptions{Enabled: new(true), RamFB: &v1.FeatureState{}}}},
 			}
 			vm := &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					Running:  pointer.P(false),
+					Running:  new(false),
 					Template: &v1.VirtualMachineInstanceTemplateSpec{Spec: vmi.Spec},
 				},
 			}
@@ -284,11 +275,9 @@ var _ = Describe("Validating VM Admitter", func() {
 		vmi := api.NewMinimalVMI("testvmi")
 		now := metav1.Now()
 		vm := &v1.VirtualMachine{
-			ObjectMeta: metav1.ObjectMeta{
-				DeletionTimestamp: &now,
-			},
+			DeletionTimestamp: &now,
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -301,14 +290,12 @@ var _ = Describe("Validating VM Admitter", func() {
 	It("should allow VM with missing volume disk or filesystem", func() {
 		vmi := api.NewMinimalVMI("testvmi")
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-			Name: "testvol",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: testutils.NewFakeContainerDiskSource(),
-			},
+			Name:          "testvol",
+			ContainerDisk: testutils.NewFakeContainerDiskSource(),
 		})
 		vm := &v1.VirtualMachine{
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -324,15 +311,13 @@ var _ = Describe("Validating VM Admitter", func() {
 			Name: "testdisk",
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-			Name: "testdisk",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: testutils.NewFakeContainerDiskSource(),
-			},
+			Name:          "testdisk",
+			ContainerDisk: testutils.NewFakeContainerDiskSource(),
 		})
 
 		vm := &v1.VirtualMachine{
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -355,7 +340,7 @@ var _ = Describe("Validating VM Admitter", func() {
 		}
 		vm := &v1.VirtualMachine{
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -381,7 +366,7 @@ var _ = Describe("Validating VM Admitter", func() {
 
 		vm := &v1.VirtualMachine{
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -404,19 +389,15 @@ var _ = Describe("Validating VM Admitter", func() {
 			Name: "testdisk",
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-			Name: "testdisk",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: testutils.NewFakeContainerDiskSource(),
-			},
+			Name:          "testdisk",
+			ContainerDisk: testutils.NewFakeContainerDiskSource(),
 		})
 
 		vm := &v1.VirtualMachine{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      vmi.Name,
-				Namespace: vmi.Namespace,
-			},
+			Name:      vmi.Name,
+			Namespace: vmi.Namespace,
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: *vmi.Spec.DeepCopy(),
 				},
@@ -448,16 +429,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "madeup",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "madeup"},
 					},
 				},
 			},
@@ -480,18 +458,13 @@ var _ = Describe("Validating VM Admitter", func() {
 			Name: "testpvcdisk",
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-			Name: "testdisk",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: testutils.NewFakeContainerDiskSource(),
-			},
+			Name:          "testdisk",
+			ContainerDisk: testutils.NewFakeContainerDiskSource(),
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "testpvcdisk",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: "testpvcdiskclaim",
-				}},
-			},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "testpvcdiskclaim"},
 		})
 
 		vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{
@@ -499,11 +472,8 @@ var _ = Describe("Validating VM Admitter", func() {
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "a-pvcdisk",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: "a-pvcdiskclaim",
-				}},
-			},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "a-pvcdiskclaim"},
 		})
 
 		vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{
@@ -511,20 +481,15 @@ var _ = Describe("Validating VM Admitter", func() {
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "t-pvcdisk",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: "t-pvcdiskclaim",
-				}},
-			},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "t-pvcdiskclaim"},
 		})
 
 		vm := &v1.VirtualMachine{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      vmi.Name,
-				Namespace: vmi.Namespace,
-			},
+			Name:      vmi.Name,
+			Namespace: vmi.Namespace,
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: *vmi.Spec.DeepCopy(),
 				},
@@ -542,11 +507,8 @@ var _ = Describe("Validating VM Admitter", func() {
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "testpvcdisk-extra",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: "testpvcdiskclaim-extra",
-				},
-				},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "testpvcdiskclaim-extra",
 			},
 		})
 
@@ -561,16 +523,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
 							ClaimName: "madeup",
-						},
 						},
 					},
 				},
@@ -583,16 +542,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "virtio",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "virtio",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
 							ClaimName: "madeup",
-						},
 						},
 					},
 				},
@@ -605,16 +561,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testlun2",
 					Disk: &v1.Disk{
 						Name: "testlun2",
-						DiskDevice: v1.DiskDevice{
-							LUN: &v1.LunTarget{
-								Bus: "scsi",
-							},
+						LUN: &v1.LunTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
 							ClaimName: "madeupLUN",
-						},
 						},
 					},
 				},
@@ -627,16 +580,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testlun2",
 					Disk: &v1.Disk{
 						Name: "testlun2",
-						DiskDevice: v1.DiskDevice{
-							LUN: &v1.LunTarget{
-								Bus: "virtio",
-							},
+						LUN: &v1.LunTarget{
+							Bus: "virtio",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
 							ClaimName: "madeupLUN",
-						},
 						},
 					},
 				},
@@ -649,16 +599,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testLUN-usb",
 					Disk: &v1.Disk{
 						Name: "testLUN-usb",
-						DiskDevice: v1.DiskDevice{
-							LUN: &v1.LunTarget{
-								Bus: "usb",
-							},
+						LUN: &v1.LunTarget{
+							Bus: "usb",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "invalidCombination",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "invalidCombination"},
 					},
 				},
 			},
@@ -670,16 +617,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testCDRom",
 					Disk: &v1.Disk{
 						Name: "testCDRom",
-						DiskDevice: v1.DiskDevice{
-							CDRom: &v1.CDRomTarget{
-								Bus: "scsi",
-							},
+						CDRom: &v1.CDRomTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "cdRomtest",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "cdRomtest"},
 					},
 				},
 			},
@@ -691,17 +635,14 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testDisk",
 					Disk: &v1.Disk{
 						Name: "testDisk",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
-						DedicatedIOThread: pointer.P(true),
+						DedicatedIOThread: new(true),
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "diskTest",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "diskTest"},
 					},
 				},
 			},
@@ -713,17 +654,14 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "virtio",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "virtio",
 						},
-						DedicatedIOThread: pointer.P(true),
+						DedicatedIOThread: new(true),
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
 							ClaimName: "madeup",
-						},
 						},
 					},
 				},
@@ -736,16 +674,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testpvcdisk-extra",
 					Disk: &v1.Disk{
 						Name: "testpvcdisk-extra",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "NOT-IDENTICAL-TO-WHAT-IS-IN-VMI",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "NOT-IDENTICAL-TO-WHAT-IS-IN-VMI"},
 					},
 				},
 			},
@@ -757,16 +692,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "a-pvcdisk",
 					Disk: &v1.Disk{
 						Name: "a-pvcdisk",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "a-pvcdiskclaim",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "a-pvcdiskclaim"},
 					},
 				},
 			},
@@ -775,16 +707,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testpvcdisk-extra1",
 					Disk: &v1.Disk{
 						Name: "testpvcdisk-extra1",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim-extra1",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testpvcdiskclaim-extra1"},
 					},
 				},
 			},
@@ -793,16 +722,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testpvcdisk-extra",
 					Disk: &v1.Disk{
 						Name: "testpvcdisk-extra",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim-extra",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testpvcdiskclaim-extra"},
 					},
 				},
 			},
@@ -811,16 +737,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testpvcdisk-extra2",
 					Disk: &v1.Disk{
 						Name: "testpvcdisk-extra2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim-extra2",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testpvcdiskclaim-extra2"},
 					},
 				},
 			},
@@ -829,16 +752,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "t-pvcdisk",
 					Disk: &v1.Disk{
 						Name: "t-pvcdisk",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "t-pvcdiskclaim",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "t-pvcdiskclaim"},
 					},
 				},
 			},
@@ -855,27 +775,20 @@ var _ = Describe("Validating VM Admitter", func() {
 			Name: "testpvcdisk",
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-			Name: "testdisk",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: testutils.NewFakeContainerDiskSource(),
-			},
+			Name:          "testdisk",
+			ContainerDisk: testutils.NewFakeContainerDiskSource(),
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "testpvcdisk",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: "testpvcdiskclaim",
-				}},
-			},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "testpvcdiskclaim"},
 		})
 
 		vm := &v1.VirtualMachine{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      vmi.Name,
-				Namespace: vmi.Namespace,
-			},
+			Name:      vmi.Name,
+			Namespace: vmi.Namespace,
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -894,16 +807,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "madeup",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "madeup"},
 					},
 				},
 			},
@@ -916,16 +826,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "madeup",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "madeup"},
 					},
 				},
 			},
@@ -934,16 +841,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "madeup",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "madeup"},
 					},
 				},
 			},
@@ -955,16 +859,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk",
 					Disk: &v1.Disk{
 						Name: "testdisk",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "madeup",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "madeup"},
 					},
 				},
 			},
@@ -977,16 +878,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk",
 					Disk: &v1.Disk{
 						Name: "testpvcdisk",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testpvcdiskclaim"},
 					},
 				},
 			},
@@ -1023,16 +921,13 @@ var _ = Describe("Validating VM Admitter", func() {
 					Name: "testdisk2",
 					Disk: &v1.Disk{
 						Name: "testdisk2",
-						DiskDevice: v1.DiskDevice{
-							Disk: &v1.DiskTarget{
-								Bus: "scsi",
-							},
+						Disk: &v1.DiskTarget{
+							Bus: "scsi",
 						},
 					},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "madeup",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "madeup"},
 					},
 				},
 				RemoveVolumeOptions: &v1.RemoveVolumeOptions{
@@ -1072,7 +967,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			Entry("with emptyDisk volume source", v1.VolumeSource{EmptyDisk: &v1.EmptyDiskSource{}}),
 			Entry("with dataVolume volume source", v1.VolumeSource{DataVolume: &v1.DataVolumeSource{Name: "fake"}}),
 			Entry("with hostDisk volume source", v1.VolumeSource{HostDisk: &v1.HostDisk{Path: "fake", Type: v1.HostDiskExistsOrCreate}}),
-			Entry("with configMap volume source", v1.VolumeSource{ConfigMap: &v1.ConfigMapVolumeSource{LocalObjectReference: k8sv1.LocalObjectReference{Name: "fake"}}}),
+			Entry("with configMap volume source", v1.VolumeSource{ConfigMap: &v1.ConfigMapVolumeSource{Name: "fake"}}),
 			Entry("with secret volume source", v1.VolumeSource{Secret: &v1.SecretVolumeSource{SecretName: "fake"}}),
 			Entry("with serviceAccount volume source", v1.VolumeSource{ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "fake"}}),
 		)
@@ -1080,8 +975,8 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name:         "testvolume",
-				VolumeSource: v1.VolumeSource{DataVolume: &v1.DataVolumeSource{Name: "fake"}},
+				Name:       "testvolume",
+				DataVolume: &v1.DataVolumeSource{Name: "fake"},
 			})
 
 			testutils.RemoveDataVolumeAPI(crdInformer)
@@ -1092,8 +987,8 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name:         "testvolume",
-				VolumeSource: v1.VolumeSource{DataVolume: &v1.DataVolumeSource{Name: ""}},
+				Name:       "testvolume",
+				DataVolume: &v1.DataVolumeSource{Name: ""},
 			})
 
 			testutils.AddDataVolumeAPI(crdInformer)
@@ -1118,11 +1013,9 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testvolume",
-				VolumeSource: v1.VolumeSource{
-					ContainerDisk:         testutils.NewFakeContainerDiskSource(),
-					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{},
-				},
+				Name:                  "testvolume",
+				ContainerDisk:         testutils.NewFakeContainerDiskSource(),
+				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -1133,16 +1026,12 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testvolume",
-				VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource(),
-				},
+				Name:          "testvolume",
+				ContainerDisk: testutils.NewFakeContainerDiskSource(),
 			})
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "testvolume",
-				VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource(),
-				},
+				Name:          "testvolume",
+				ContainerDisk: testutils.NewFakeContainerDiskSource(),
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -1155,11 +1044,11 @@ var _ = Describe("Validating VM Admitter", func() {
 
 			// generate fake userdata
 			userdata := ""
-			for i := 0; i < userDataLen; i++ {
+			for range userDataLen {
 				userdata = fmt.Sprintf("%sa", userdata)
 			}
 
-			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{VolumeSource: v1.VolumeSource{CloudInitNoCloud: &v1.CloudInitNoCloudSource{}}})
+			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{CloudInitNoCloud: &v1.CloudInitNoCloudSource{}})
 
 			if base64Encode {
 				vmi.Spec.Volumes[0].VolumeSource.CloudInitNoCloud.UserDataBase64 = base64.StdEncoding.EncodeToString([]byte(userdata))
@@ -1186,11 +1075,11 @@ var _ = Describe("Validating VM Admitter", func() {
 
 			// generate fake networkdata
 			networkdata := ""
-			for i := 0; i < networkDataLen; i++ {
+			for range networkDataLen {
 				networkdata = fmt.Sprintf("%sa", networkdata)
 			}
 
-			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{VolumeSource: v1.VolumeSource{CloudInitNoCloud: &v1.CloudInitNoCloudSource{}}})
+			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{CloudInitNoCloud: &v1.CloudInitNoCloudSource{}})
 			vmi.Spec.Volumes[0].VolumeSource.CloudInitNoCloud.UserData = "#config"
 
 			if base64Encode {
@@ -1217,10 +1106,8 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{
-						UserDataBase64: "#######garbage******",
-					},
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{
+					UserDataBase64: "#######garbage******",
 				},
 			})
 
@@ -1233,11 +1120,9 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{
-						UserData:          "fake",
-						NetworkDataBase64: "#######garbage******",
-					},
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{
+					UserData:          "fake",
+					NetworkDataBase64: "#######garbage******",
 				},
 			})
 
@@ -1250,12 +1135,10 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{
-						UserData: "fake",
-						UserDataSecretRef: &k8sv1.LocalObjectReference{
-							Name: "fake",
-						},
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{
+					UserData: "fake",
+					UserDataSecretRef: &k8sv1.LocalObjectReference{
+						Name: "fake",
 					},
 				},
 			})
@@ -1269,13 +1152,11 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					CloudInitNoCloud: &v1.CloudInitNoCloudSource{
-						UserData:    "fake",
-						NetworkData: "fake",
-						NetworkDataSecretRef: &k8sv1.LocalObjectReference{
-							Name: "fake",
-						},
+				CloudInitNoCloud: &v1.CloudInitNoCloudSource{
+					UserData:    "fake",
+					NetworkData: "fake",
+					NetworkDataSecretRef: &k8sv1.LocalObjectReference{
+						Name: "fake",
 					},
 				},
 			})
@@ -1288,9 +1169,7 @@ var _ = Describe("Validating VM Admitter", func() {
 		It("should reject hostDisk without required parameters", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					HostDisk: &v1.HostDisk{},
-				},
+				HostDisk: &v1.HostDisk{},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -1302,10 +1181,8 @@ var _ = Describe("Validating VM Admitter", func() {
 		It("should reject hostDisk without given 'path'", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					HostDisk: &v1.HostDisk{
-						Type: v1.HostDiskExistsOrCreate,
-					},
+				HostDisk: &v1.HostDisk{
+					Type: v1.HostDiskExistsOrCreate,
 				},
 			})
 
@@ -1317,11 +1194,9 @@ var _ = Describe("Validating VM Admitter", func() {
 		It("should reject hostDisk with invalid type", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					HostDisk: &v1.HostDisk{
-						Path: "fakePath",
-						Type: "fakeType",
-					},
+				HostDisk: &v1.HostDisk{
+					Path: "fakePath",
+					Type: "fakeType",
 				},
 			})
 
@@ -1333,12 +1208,10 @@ var _ = Describe("Validating VM Admitter", func() {
 		It("should reject hostDisk when the capacity is specified with a `DiskExists` type", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					HostDisk: &v1.HostDisk{
-						Path:     "fakePath",
-						Type:     v1.HostDiskExists,
-						Capacity: resource.MustParse("1Gi"),
-					},
+				HostDisk: &v1.HostDisk{
+					Path:     "fakePath",
+					Type:     v1.HostDiskExists,
+					Capacity: resource.MustParse("1Gi"),
 				},
 			})
 
@@ -1351,9 +1224,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					ConfigMap: &v1.ConfigMapVolumeSource{},
-				},
+				ConfigMap: &v1.ConfigMapVolumeSource{},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -1365,9 +1236,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					Secret: &v1.SecretVolumeSource{},
-				},
+				Secret: &v1.SecretVolumeSource{},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -1379,9 +1248,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				VolumeSource: v1.VolumeSource{
-					ServiceAccount: &v1.ServiceAccountVolumeSource{},
-				},
+				ServiceAccount: &v1.ServiceAccountVolumeSource{},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -1393,16 +1260,12 @@ var _ = Describe("Validating VM Admitter", func() {
 			vmi := api.NewMinimalVMI("testvmi")
 
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "sa1",
-				VolumeSource: v1.VolumeSource{
-					ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "test1"},
-				},
+				Name:           "sa1",
+				ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "test1"},
 			})
 			vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
-				Name: "sa2",
-				VolumeSource: v1.VolumeSource{
-					ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "test2"},
-				},
+				Name:           "sa2",
+				ServiceAccount: &v1.ServiceAccountVolumeSource{ServiceAccountName: "test2"},
 			})
 
 			causes := validateVolumes(k8sfield.NewPath("fake"), vmi.Spec.Volumes, config)
@@ -1421,9 +1284,7 @@ var _ = Describe("Validating VM Admitter", func() {
 		It("should not apply instancetype to the VMISpec of the original VM", func() {
 			const clusterInstancetypeName = "clusterInstancetype"
 			clusterInstancetype := &instancetypev1beta1.VirtualMachineClusterInstancetype{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: clusterInstancetypeName,
-				},
+				Name: clusterInstancetypeName,
 				Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 					CPU: instancetypev1beta1.CPUInstancetype{
 						Guest: uint32(2),
@@ -1457,7 +1318,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			enableLiveUpdate()
 			vm = &v1.VirtualMachine{
 				Spec: v1.VirtualMachineSpec{
-					Running: pointer.P(false),
+					Running: new(false),
 					Template: &v1.VirtualMachineInstanceTemplateSpec{
 						Spec: vmi.Spec,
 					},
@@ -1594,8 +1455,8 @@ var _ = Describe("Validating VM Admitter", func() {
 					Message: fmt.Sprintf("Guest memory must be %s aligned", resource.NewQuantity(memory.HotplugBlockAlignmentBytes, resource.BinarySI)),
 				}),
 				Entry("guest memory with hugepages is not properly aligned", func(vm *v1.VirtualMachine) {
-					vm.Spec.Template.Spec.Domain.Memory.Guest = pointer.P(resource.MustParse("2G"))
-					vm.Spec.Template.Spec.Domain.Memory.MaxGuest = pointer.P(resource.MustParse("16Gi"))
+					vm.Spec.Template.Spec.Domain.Memory.Guest = new(resource.MustParse("2G"))
+					vm.Spec.Template.Spec.Domain.Memory.MaxGuest = new(resource.MustParse("16Gi"))
 					vm.Spec.Template.Spec.Domain.Memory.Hugepages = &v1.Hugepages{PageSize: "1Gi"}
 				}, metav1.StatusCause{
 					Type:    metav1.CauseTypeFieldValueInvalid,
@@ -1610,7 +1471,7 @@ var _ = Describe("Validating VM Admitter", func() {
 					Message: "Memory hotplug is only available for x86_64 VMs",
 				}),
 				Entry("guest memory is less than 1Gi", func(vm *v1.VirtualMachine) {
-					vm.Spec.Template.Spec.Domain.Memory.Guest = pointer.P(resource.MustParse("512Mi"))
+					vm.Spec.Template.Spec.Domain.Memory.Guest = new(resource.MustParse("512Mi"))
 				}, metav1.StatusCause{
 					Type:    metav1.CauseTypeFieldValueInvalid,
 					Field:   "spec.template.spec.domain.memory.guest",
@@ -1635,7 +1496,7 @@ var _ = Describe("Validating VM Admitter", func() {
 		vmi := api.NewMinimalVMI("testvmi")
 		vm := &v1.VirtualMachine{
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -1684,7 +1545,7 @@ var _ = Describe("Validating VM Admitter", func() {
 			Architecture: "amd64",
 			Domain: v1.DomainSpec{
 				Features: &v1.Features{ACPI: v1.FeatureState{Enabled: new(false)}},
-				Firmware: &v1.Firmware{Bootloader: &v1.Bootloader{EFI: &v1.EFI{SecureBoot: pointer.P(false)}}},
+				Firmware: &v1.Firmware{Bootloader: &v1.Bootloader{EFI: &v1.EFI{SecureBoot: new(false)}}},
 			},
 		}, false),
 		Entry("arm64 with ACPI explicitly disabled", v1.VirtualMachineInstanceSpec{
@@ -1708,7 +1569,7 @@ var _ = Describe("Validating VM Admitter", func() {
 		vmi := api.NewMinimalVMI("testvmi")
 		vm := &v1.VirtualMachine{
 			Spec: v1.VirtualMachineSpec{
-				Running: pointer.P(false),
+				Running: new(false),
 				Template: &v1.VirtualMachineInstanceTemplateSpec{
 					Spec: vmi.Spec,
 				},
@@ -1722,6 +1583,56 @@ var _ = Describe("Validating VM Admitter", func() {
 		Expect(resp.Result.Details.Causes).To(HaveLen(1))
 		Expect(resp.Result.Details.Causes[0].Type).To(Equal(metav1.CauseTypeFieldValueNotSupported))
 		Expect(resp.Result.Details.Causes[0].Message).To(Equal(fgMessage))
+	})
+
+	Context("with an instancetype-expanded spec", func() {
+		const fgName = "test-expanded"
+		const fgMessage = "FG triggered by instancetype expansion"
+		var vm *v1.VirtualMachine
+
+		BeforeEach(func() {
+			stub := instancetypeWebhooks.NewAdmitterStub()
+			stub.ApplyToVMFunc = func(vm *v1.VirtualMachine) (*instancetypev1beta1.VirtualMachineInstancetypeSpec, *instancetypev1beta1.VirtualMachinePreferenceSpec, []metav1.StatusCause) {
+				vm.Spec.Template.Spec.Domain.CPU = &v1.CPU{Sockets: 2}
+				return nil, nil, nil
+			}
+			vmsAdmitter.InstancetypeAdmitter = stub
+
+			vm = &v1.VirtualMachine{
+				Spec: v1.VirtualMachineSpec{
+					RunStrategy: pointer.P(v1.RunStrategyHalted),
+					Template:    &v1.VirtualMachineInstanceTemplateSpec{},
+				},
+			}
+		})
+
+		DescribeTable("should check feature gates", func(state featuregate.State) {
+			featuregate.RegisterFeatureGate(featuregate.FeatureGate{
+				Name:  fgName,
+				State: state,
+				VmiSpecUsed: func(spec *v1.VirtualMachineInstanceSpec) bool {
+					return spec.Domain.CPU != nil && spec.Domain.CPU.Sockets == 2
+				},
+				Message: fgMessage,
+			})
+			DeferCleanup(featuregate.UnregisterFeatureGate, fgName)
+			enableFeatureGate(fgName)
+
+			resp := admitVm(vmsAdmitter, vm)
+			if state == featuregate.Discontinued {
+				Expect(resp.Allowed).To(BeFalse())
+				Expect(resp.Result).ToNot(BeNil())
+				Expect(resp.Result.Details.Causes).To(HaveLen(1))
+				Expect(resp.Result.Details.Causes[0].Type).To(Equal(metav1.CauseTypeFieldValueNotSupported))
+				Expect(resp.Result.Details.Causes[0].Message).To(Equal(fgMessage))
+			} else {
+				Expect(resp.Allowed).To(BeTrue())
+				Expect(resp.Warnings).To(ContainElement(fgMessage))
+			}
+		},
+			Entry("and reject discontinued APIs", featuregate.Discontinued),
+			Entry("and warn about deprecated APIs", featuregate.Deprecated),
+		)
 	})
 
 	Context("run strategy", func() {
@@ -1752,6 +1663,90 @@ var _ = Describe("Validating VM Admitter", func() {
 			Entry("reject runstrategy wait as receiver, if feature gate not enabled", v1.RunStrategyWaitAsReceiver, "", false),
 			Entry("reject invalid runstrategy", v1.VirtualMachineRunStrategy("invalid"), "", false),
 		)
+	})
+})
+
+var _ = Describe("Validating virtualMachineState immutability", func() {
+	field := k8sfield.NewPath("spec", "template", "spec")
+
+	vmWithState := func(state *v1.VirtualMachineStateSpec) *v1.VirtualMachine {
+		return &v1.VirtualMachine{
+			Spec: v1.VirtualMachineSpec{
+				Template: &v1.VirtualMachineInstanceTemplateSpec{
+					Spec: v1.VirtualMachineInstanceSpec{
+						VirtualMachineState: state,
+					},
+				},
+			},
+		}
+	}
+
+	templateWithCapacity := func(class string, capacity string) *k8sv1.PersistentVolumeClaimTemplate {
+		return &k8sv1.PersistentVolumeClaimTemplate{
+			Spec: k8sv1.PersistentVolumeClaimSpec{
+				StorageClassName: new(class),
+				Resources: k8sv1.VolumeResourceRequirements{
+					Requests: k8sv1.ResourceList{
+						k8sv1.ResourceStorage: resource.MustParse(capacity),
+					},
+				},
+			},
+		}
+	}
+
+	It("should allow when neither old nor new have a virtualMachineState", func() {
+		causes := validateVirtualMachineStateImmutability(field, vmWithState(nil), vmWithState(nil))
+		Expect(causes).To(BeEmpty())
+	})
+
+	It("should reject adding a virtualMachineState where the old VM had none", func() {
+		oldVM := vmWithState(nil)
+		newVM := vmWithState(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}})
+		causes := validateVirtualMachineStateImmutability(field, oldVM, newVM)
+		Expect(causes).To(HaveLen(1))
+		Expect(causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
+		Expect(causes[0].Field).To(Equal("spec.template.spec.virtualMachineState"))
+	})
+
+	It("should allow a source-adopted VM to add a volumeClaimTemplate", func() {
+		oldVM := vmWithState(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}})
+		newVM := vmWithState(&v1.VirtualMachineStateSpec{
+			Source:              &v1.VirtualMachineStateSource{Name: "x"},
+			VolumeClaimTemplate: templateWithCapacity("class", "1Gi"),
+		})
+		causes := validateVirtualMachineStateImmutability(field, oldVM, newVM)
+		Expect(causes).To(BeEmpty())
+	})
+
+	It("should allow changing only the storageClassName and storage capacity of the volumeClaimTemplate", func() {
+		oldVM := vmWithState(&v1.VirtualMachineStateSpec{VolumeClaimTemplate: templateWithCapacity("class-a", "1Gi")})
+		newVM := vmWithState(&v1.VirtualMachineStateSpec{VolumeClaimTemplate: templateWithCapacity("class-b", "2Gi")})
+		causes := validateVirtualMachineStateImmutability(field, oldVM, newVM)
+		Expect(causes).To(BeEmpty())
+	})
+
+	It("should reject changing the source", func() {
+		oldVM := vmWithState(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}})
+		newVM := vmWithState(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "y"}})
+		causes := validateVirtualMachineStateImmutability(field, oldVM, newVM)
+		Expect(causes).To(HaveLen(1))
+		Expect(causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
+	})
+
+	It("should reject removing the volumeClaimTemplate", func() {
+		oldVM := vmWithState(&v1.VirtualMachineStateSpec{VolumeClaimTemplate: templateWithCapacity("class", "1Gi")})
+		newVM := vmWithState(&v1.VirtualMachineStateSpec{})
+		causes := validateVirtualMachineStateImmutability(field, oldVM, newVM)
+		Expect(causes).To(HaveLen(1))
+		Expect(causes[0].Type).To(Equal(metav1.CauseTypeFieldValueInvalid))
+	})
+
+	It("should allow an otherwise-forbidden change while a restore is in progress", func() {
+		oldVM := vmWithState(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "x"}})
+		oldVM.Status.RestoreInProgress = new("my-vmrestore")
+		newVM := vmWithState(&v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "y"}})
+		causes := validateVirtualMachineStateImmutability(field, oldVM, newVM)
+		Expect(causes).To(BeEmpty())
 	})
 })
 

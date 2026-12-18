@@ -16,17 +16,17 @@
  * Copyright The KubeVirt Authors.
  */
 
-package vgpuhook
+package vgpuhook_test
 
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"libvirt.org/go/libvirtxml"
 
 	v1 "kubevirt.io/api/core/v1"
 
+	"kubevirt.io/kubevirt/pkg/virt-launcher/premigration-hook-server/vgpuhook"
 	"kubevirt.io/kubevirt/pkg/virt-launcher/virtwrap/api"
 	convertertypes "kubevirt.io/kubevirt/pkg/virt-launcher/virtwrap/converter/types"
 )
@@ -43,10 +43,8 @@ var _ = Describe("Premigration Hook Server", func() {
 			By("creating a VMI and libvirt domain with a single vGPU")
 
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "kubevirt",
-					Namespace: "testns",
-				},
+				Name:      "kubevirt",
+				Namespace: "testns",
 				Spec: v1.VirtualMachineInstanceSpec{
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{
@@ -77,7 +75,7 @@ var _ = Describe("Premigration Hook Server", func() {
 				},
 			}
 
-			Expect(MDevVGPULiveMigration(c, vmi, &domain)).NotTo(HaveOccurred(), "failed to modify domain")
+			Expect(vgpuhook.MDevVGPULiveMigration(c, vmi, &domain)).NotTo(HaveOccurred(), "failed to modify domain")
 
 			expectedDomain := libvirtxml.Domain{
 				Type: "kvm",
@@ -99,10 +97,8 @@ var _ = Describe("Premigration Hook Server", func() {
 		It("should fail if there is more than 1 vGPU", func() {
 			By("creating a VMI and libvirt domain with 2 vGPUs")
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "kubevirt",
-					Namespace: "testns",
-				},
+				Name:      "kubevirt",
+				Namespace: "testns",
 				Spec: v1.VirtualMachineInstanceSpec{
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{
@@ -145,16 +141,14 @@ var _ = Describe("Premigration Hook Server", func() {
 				},
 			}
 
-			Expect(MDevVGPULiveMigration(c, vmi, &domain)).To(MatchError("the migrating vmi should only have one vGPU"))
+			Expect(vgpuhook.MDevVGPULiveMigration(c, vmi, &domain)).To(MatchError("the migrating vmi should only have one vGPU"))
 		})
 
 		It("should fail if GPU is not an mdev vGPU", func() {
 			By("creating a VMI and libvirt domain with 1 PCI GPU (no mdev)")
 			vmi := &v1.VirtualMachineInstance{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "kubevirt",
-					Namespace: "testns",
-				},
+				Name:      "kubevirt",
+				Namespace: "testns",
 				Spec: v1.VirtualMachineInstanceSpec{
 					Domain: v1.DomainSpec{
 						Devices: v1.Devices{
@@ -186,7 +180,7 @@ var _ = Describe("Premigration Hook Server", func() {
 				},
 			}
 
-			Expect(MDevVGPULiveMigration(c, vmi, &domain)).To(MatchError("unsupporting gpu type for migration: " + api.AddressPCI))
+			Expect(vgpuhook.MDevVGPULiveMigration(c, vmi, &domain)).To(MatchError("unsupporting gpu type for migration: " + api.AddressPCI))
 		})
 	})
 })

@@ -27,8 +27,6 @@ import (
 
 	k8serrors "k8s.io/apimachinery/pkg/util/errors"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
-
 	"kubevirt.io/kubevirt/pkg/network/cache"
 	"kubevirt.io/kubevirt/pkg/network/driver/nmstate"
 	"kubevirt.io/kubevirt/pkg/network/driver/procsys"
@@ -38,8 +36,6 @@ import (
 	"kubevirt.io/kubevirt/pkg/network/netmachinery"
 	"kubevirt.io/kubevirt/pkg/network/setup/netpod/masquerade"
 	"kubevirt.io/kubevirt/pkg/network/vmispec"
-
-	"kubevirt.io/kubevirt/pkg/virt-launcher/virtwrap/api"
 
 	"kubevirt.io/client-go/log"
 
@@ -275,7 +271,7 @@ func (n NetPod) composeDesiredSpec(currentStatus *nmstate.Status) (*nmstate.Spec
 			ifacesSpec, err = n.bridgeBindingSpec(podIfaceName, ifIndex, podIfaceStatusByName)
 
 			if nmstate.AnyInterface(ifacesSpec, hasIP4GlobalUnicast) {
-				spec.LinuxStack.IPv4.ArpIgnore = pointer.P(procsys.ARPReplyMode1)
+				spec.LinuxStack.IPv4.ArpIgnore = new(procsys.ARPReplyMode1)
 			}
 
 			if iface.State == v1.InterfaceStateAbsent {
@@ -315,7 +311,7 @@ func (n NetPod) composeDesiredSpec(currentStatus *nmstate.Status) (*nmstate.Spec
 				}
 				ifacesSpec, err = n.managedTapSpec(podIfaceName, ifIndex, podIfaceStatusByName)
 				if nmstate.AnyInterface(ifacesSpec, hasIP4GlobalUnicast) {
-					spec.LinuxStack.IPv4.ArpIgnore = pointer.P(procsys.ARPReplyMode1)
+					spec.LinuxStack.IPv4.ArpIgnore = new(procsys.ARPReplyMode1)
 				}
 			}
 		default:
@@ -430,7 +426,7 @@ func (n NetPod) masqueradeBindingSpec(podIfaceName string, vmiIfaceIndex int, if
 	}
 
 	if hasIPGlobalUnicast(podIface.IPv4) {
-		ip4GatewayAddress, err := gatewayIP(vmiNetwork.Pod.VMNetworkCIDR, api.DefaultVMCIDR)
+		ip4GatewayAddress, err := gatewayIP(vmiNetwork.Pod.VMNetworkCIDR, link.DefaultVMCIDR)
 		if err != nil {
 			return nil, err
 		}
@@ -442,7 +438,7 @@ func (n NetPod) masqueradeBindingSpec(podIfaceName string, vmiIfaceIndex int, if
 	}
 
 	if hasIPGlobalUnicast(podIface.IPv6) {
-		ip6GatewayAddress, err := gatewayIP(vmiNetwork.Pod.VMIPv6NetworkCIDR, api.DefaultVMIpv6CIDR)
+		ip6GatewayAddress, err := gatewayIP(vmiNetwork.Pod.VMIPv6NetworkCIDR, link.DefaultVMIpv6CIDR)
 		if err != nil {
 			return nil, err
 		}

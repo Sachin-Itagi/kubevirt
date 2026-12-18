@@ -167,7 +167,7 @@ var _ = Describe("OS Domain Configurator", func() {
 		)
 
 		It("should use firmware auto-selection when enabled", func() {
-			vmi := libvmi.New(withEFIBootloader(true))
+			vmi := libvmi.New(withEFIBootloader(true), libvmi.WithArchitecture("amd64"))
 			var domain api.Domain
 			autoSelectConfig := &compute.EFIConfiguration{
 				SecureLoader:              true,
@@ -212,6 +212,28 @@ var _ = Describe("OS Domain Configurator", func() {
 			Expect(domain.Spec.OS.BootLoader).To(BeNil())
 			Expect(domain.Spec.OS.NVRam).To(BeNil())
 		})
+
+		DescribeTable("should select the NVRAM path based on the declarative virtualMachineState API",
+			func(option libvmi.Option, expectedNVRam func(*v1.VirtualMachineInstance) string) {
+				vmi := libvmi.New(withEFIBootloader(true), libvmi.WithArchitecture("amd64"), option)
+				var domain api.Domain
+				autoSelectConfig := &compute.EFIConfiguration{
+					SecureLoader:              true,
+					UsesFirmwareAutoSelection: true,
+				}
+
+				Expect(compute.NewOSDomainConfigurator(!smbiosEnabled, autoSelectConfig).Configure(vmi, &domain)).To(Succeed())
+
+				Expect(domain.Spec.OS.NVRam).ToNot(BeNil())
+				Expect(domain.Spec.OS.NVRam.NVRam).To(Equal(expectedNVRam(vmi)))
+			},
+			Entry("declarative VMState uses the canonical EFI vars path", withVMState(), func(*v1.VirtualMachineInstance) string {
+				return util.VMStateCanonicalEFIVarsPath()
+			}),
+			Entry("implicit VMState uses the per-VM NVRAM path", func(*v1.VirtualMachineInstance) {}, func(vmi *v1.VirtualMachineInstance) string {
+				return filepath.Join(util.PathForNVram(vmi), vmi.Name+"_VARS.fd")
+			}),
+		)
 	})
 
 	Context("ACPI configuration", func() {
@@ -317,6 +339,12 @@ func withEFIBootloader(secureBoot bool) libvmi.Option {
 	}
 }
 
+func withVMState() libvmi.Option {
+	return func(vmi *v1.VirtualMachineInstance) {
+		vmi.Spec.VirtualMachineState = &v1.VirtualMachineStateSpec{Source: &v1.VirtualMachineStateSource{Name: "vmstate-pvc"}}
+	}
+}
+
 func withSNP() libvmi.Option {
 	return func(vmi *v1.VirtualMachineInstance) {
 		if vmi.Spec.Domain.LaunchSecurity == nil {
@@ -375,10 +403,8 @@ func withSecretVolume(volumeName string) libvmi.Option {
 	return func(vmi *v1.VirtualMachineInstance) {
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: volumeName,
-			VolumeSource: v1.VolumeSource{
-				Secret: &v1.SecretVolumeSource{
-					SecretName: volumeName,
-				},
+			Secret: &v1.SecretVolumeSource{
+				SecretName: volumeName,
 			},
 		})
 	}

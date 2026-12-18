@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/openshift/library-go/pkg/operator/resource/resourcemerge"
@@ -73,7 +74,7 @@ func (r *Reconciler) syncKubevirtNamespaceLabels() error {
 	_, err = r.k8sClient.CoreV1().Namespaces().Patch(context.Background(),
 		targetNamespace,
 		types.MergePatchType,
-		[]byte(fmt.Sprintf(`{"metadata":{"labels": %s}}`, labelsPatch)),
+		fmt.Appendf(nil, `{"metadata":{"labels": %s}}`, labelsPatch),
 		metav1.PatchOptions{},
 	)
 	if err != nil {
@@ -265,7 +266,7 @@ func (r *Reconciler) createOrUpdateCertificateSecret(queue workqueue.TypedRateLi
 		return crt, nil
 	}
 
-	modified := resourcemerge.BoolPtr(false)
+	modified := new(false)
 	resourcemerge.EnsureObjectMeta(modified, &cachedSecret.ObjectMeta, secret.ObjectMeta)
 
 	if !*modified && !rotateCertificate {
@@ -485,7 +486,7 @@ func shouldEnforceClusterIP(desired, current string) bool {
 }
 
 func getObjectMetaPatch(desired, current metav1.ObjectMeta) []patch.PatchOption {
-	modified := resourcemerge.BoolPtr(false)
+	modified := new(false)
 	existingCopy := current.DeepCopy()
 	resourcemerge.EnsureObjectMeta(modified, existingCopy, desired)
 	if *modified {
@@ -520,8 +521,30 @@ func generateServicePatch(
 		service.Spec.SessionAffinity = cachedService.Spec.SessionAffinity
 	}
 
-	// If the Specs don't equal each other, replace it
-	if !equality.Semantic.DeepEqual(cachedService.Spec, service.Spec) {
+	// Compare with server-assigned networking fields when the strategy leaves them
+	// unspecified. Keep these out of the patch so the API server can still handle
+	// allocation changes when an explicitly configured IP family policy changes.
+	desiredSpec := service.Spec.DeepCopy()
+	if len(desiredSpec.ClusterIPs) == 0 {
+		desiredSpec.ClusterIPs = cachedService.Spec.ClusterIPs
+	}
+	if len(desiredSpec.IPFamilies) == 0 {
+		desiredSpec.IPFamilies = cachedService.Spec.IPFamilies
+	}
+	if desiredSpec.IPFamilyPolicy == nil {
+		desiredSpec.IPFamilyPolicy = cachedService.Spec.IPFamilyPolicy
+	}
+	// Unlike allocated IPs, an omitted internal traffic policy means Cluster.
+	// Normalize both sides, including objects from clients without defaulting.
+	if desiredSpec.InternalTrafficPolicy == nil {
+		desiredSpec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyCluster)
+	}
+	cachedSpec := cachedService.Spec.DeepCopy()
+	if cachedSpec.InternalTrafficPolicy == nil {
+		cachedSpec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyCluster)
+	}
+
+	if !equality.Semantic.DeepEqual(cachedSpec, desiredSpec) {
 		patchOps = append(patchOps, patch.WithReplace("/spec", service.Spec))
 	}
 	patchset := patch.New(patchOps...)
@@ -551,7 +574,7 @@ func (r *Reconciler) createOrUpdateServiceAccount(sa *corev1.ServiceAccount) err
 	}
 
 	cachedSa := obj.(*corev1.ServiceAccount)
-	modified := resourcemerge.BoolPtr(false)
+	modified := new(false)
 	resourcemerge.EnsureObjectMeta(modified, &cachedSa.ObjectMeta, sa.ObjectMeta)
 	// there was no change to metadata
 	if !*modified {
@@ -665,7 +688,8 @@ func shouldUpdateBundle(required, existing *corev1.ConfigMap, key string, queue 
 	}
 	bundleCertMap := buildCertMap(bundleCerts)
 
-	bundleString := string(bundle)
+	var bundleString strings.Builder
+	bundleString.WriteString(string(bundle))
 	for _, externalCACert := range externalCACerts {
 		pem := string(cert.EncodeCertPEM(externalCACert.Leaf))
 		hash := sha256.Sum256(externalCACert.Leaf.Raw)
@@ -674,9 +698,9 @@ func shouldUpdateBundle(required, existing *corev1.ConfigMap, key string, queue 
 			continue
 		}
 		bundleCertMap[hashString] = externalCACert.Leaf
-		bundleString += pem
+		bundleString.WriteString(pem)
 	}
-	required.Data = map[string]string{components.CABundleKey: bundleString}
+	required.Data = map[string]string{components.CABundleKey: bundleString.String()}
 	return !equality.Semantic.DeepEqual(required.Data, existing.Data), nil
 }
 
@@ -742,7 +766,7 @@ func (r *Reconciler) createOrUpdateKubeVirtCAConfigMap(queue workqueue.TypedRate
 		log.Log.Reason(err).V(2).Infof("There was an error validating the CA bundle stored in configmap %s. We are updating the bundle.", configMap.GetName())
 	}
 
-	modified := resourcemerge.BoolPtr(false)
+	modified := new(false)
 	resourcemerge.EnsureObjectMeta(modified, &existing.DeepCopy().ObjectMeta, configMap.ObjectMeta)
 
 	if !*modified && !updateBundle {

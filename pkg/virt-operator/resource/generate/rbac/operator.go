@@ -23,7 +23,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	virtv1 "kubevirt.io/api/core/v1"
 
@@ -37,8 +36,8 @@ const (
 )
 
 // Used for manifest generation only, not by the operator itself
-func GetAllOperator(namespace string) []interface{} {
-	return []interface{}{
+func GetAllOperator(namespace string) []any {
+	return []any{
 		newOperatorServiceAccount(namespace),
 		NewOperatorRole(namespace),
 		newOperatorRoleBinding(namespace),
@@ -49,16 +48,12 @@ func GetAllOperator(namespace string) []interface{} {
 
 func newOperatorServiceAccount(namespace string) *corev1.ServiceAccount {
 	return &corev1.ServiceAccount{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "ServiceAccount",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      components.OperatorServiceAccountName,
-			Labels: map[string]string{
-				virtv1.AppLabel: "",
-			},
+		APIVersion: "v1",
+		Kind:       "ServiceAccount",
+		Namespace:  namespace,
+		Name:       components.OperatorServiceAccountName,
+		Labels: map[string]string{
+			virtv1.AppLabel: "",
 		},
 	}
 }
@@ -70,15 +65,11 @@ func NewOperatorClusterRole() *rbacv1.ClusterRole {
 	// that the KubeVirt components' rules use, see below
 	// (you can't create rules with permissions you don't have yourself)
 	operatorRole := &rbacv1.ClusterRole{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: VersionNamev1,
-			Kind:       "ClusterRole",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: components.OperatorServiceAccountName,
-			Labels: map[string]string{
-				virtv1.AppLabel: "",
-			},
+		APIVersion: VersionNamev1,
+		Kind:       "ClusterRole",
+		Name:       components.OperatorServiceAccountName,
+		Labels: map[string]string{
+			virtv1.AppLabel: "",
 		},
 		Rules: []rbacv1.PolicyRule{
 			{
@@ -438,6 +429,11 @@ func getKubeVirtComponentsClusterRules() []rbacv1.PolicyRule {
 			Resources: []string{"network-attachment-definitions"},
 			Verbs:     []string{"get"},
 		},
+		{
+			APIGroups: []string{"subresources.kubevirt.io"},
+			Resources: []string{"virtualmachineinstances/redefine-checkpoint"},
+			Verbs:     []string{"update"},
+		},
 	}
 	rules = append(rules, backwardsCompatRules...)
 
@@ -497,15 +493,11 @@ func getKubeVirtComponentsRules() []rbacv1.PolicyRule {
 
 func newOperatorClusterRoleBinding(namespace string) *rbacv1.ClusterRoleBinding {
 	return &rbacv1.ClusterRoleBinding{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: VersionNamev1,
-			Kind:       "ClusterRoleBinding",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: components.OperatorServiceAccountName,
-			Labels: map[string]string{
-				virtv1.AppLabel: "",
-			},
+		APIVersion: VersionNamev1,
+		Kind:       "ClusterRoleBinding",
+		Name:       components.OperatorServiceAccountName,
+		Labels: map[string]string{
+			virtv1.AppLabel: "",
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: VersionName,
@@ -524,16 +516,12 @@ func newOperatorClusterRoleBinding(namespace string) *rbacv1.ClusterRoleBinding 
 
 func newOperatorRoleBinding(namespace string) *rbacv1.RoleBinding {
 	return &rbacv1.RoleBinding{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: VersionNamev1,
-			Kind:       "RoleBinding",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "kubevirt-operator-rolebinding",
-			Namespace: namespace,
-			Labels: map[string]string{
-				virtv1.AppLabel: "",
-			},
+		APIVersion: VersionNamev1,
+		Kind:       "RoleBinding",
+		Name:       "kubevirt-operator-rolebinding",
+		Namespace:  namespace,
+		Labels: map[string]string{
+			virtv1.AppLabel: "",
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: VersionName,
@@ -553,16 +541,12 @@ func newOperatorRoleBinding(namespace string) *rbacv1.RoleBinding {
 // NewOperatorRole creates a Role object for kubevirt-operator.
 func NewOperatorRole(namespace string) *rbacv1.Role {
 	operatorRole := &rbacv1.Role{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: VersionNamev1,
-			Kind:       "Role",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      components.OperatorServiceAccountName,
-			Namespace: namespace,
-			Labels: map[string]string{
-				virtv1.AppLabel: "",
-			},
+		APIVersion: VersionNamev1,
+		Kind:       "Role",
+		Name:       components.OperatorServiceAccountName,
+		Namespace:  namespace,
+		Labels: map[string]string{
+			virtv1.AppLabel: "",
 		},
 		Rules: []rbacv1.PolicyRule{
 			{
@@ -653,6 +637,37 @@ func NewOperatorRole(namespace string) *rbacv1.Role {
 				},
 				Verbs: []string{
 					"get", "list", "watch", "delete", "update", "create", "patch",
+				},
+			},
+			{
+				APIGroups: []string{
+					"autoscaling",
+				},
+				Resources: []string{
+					"horizontalpodautoscalers",
+				},
+				Verbs: []string{
+					"get",
+					"list",
+					"watch",
+					"create",
+					"delete",
+					"patch",
+				},
+			},
+			{
+				// Probe custom.metrics.k8s.io when auto-detecting the virt-exportproxy HPA metrics profile.
+				// Resources must be "*" because prometheus-adapter exposes each metric as a dynamic
+				// custom.metrics.k8s.io resource name that cannot be enumerated at RBAC definition time.
+				APIGroups: []string{
+					"custom.metrics.k8s.io",
+				},
+				Resources: []string{
+					"*",
+				},
+				Verbs: []string{
+					"get",
+					"list",
 				},
 			},
 		},

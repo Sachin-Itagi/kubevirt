@@ -49,7 +49,7 @@ import (
 
 	"kubevirt.io/kubevirt/pkg/util/ratelimiter"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/kubecli"
 	"kubevirt.io/client-go/log"
@@ -638,16 +638,29 @@ func (app *virtAPIApp) composeSubresources() {
 			Returns(http.StatusNotFound, httpStatusNotFoundMessage, "").
 			Returns(http.StatusBadRequest, httpStatusBadRequestMessage, ""))
 
-		subws.Route(subws.PUT(definitions.NamespacedResourcePath(subresourcesvmiGVR)+definitions.SubResourcePath("redefine-checkpoint")).
-			To(subresourceApp.RedefineCheckpointVMIRequestHandler).
+		subws.Route(subws.PUT(definitions.NamespacedResourcePath(subresourcesvmiGVR)+definitions.SubResourcePath("externalsnapshot")).
+			To(subresourceApp.ExternalSnapshotVMIRequestHandler).
 			Consumes(mime.MIME_ANY).
-			Reads(backupv1.BackupCheckpoint{}).
+			Reads(v1.SnapshotOverlayOptions{}).
 			Param(definitions.NamespaceParam(subws)).Param(definitions.NameParam(subws)).
-			Operation(version.Version+"RedefineCheckpoint").
-			Doc("Redefine a checkpoint for a VirtualMachineInstance.").
+			Operation(version.Version+"ExternalSnapshot").
+			Doc("Redirect the disks of a VirtualMachineInstance to copy-on-write overlays.").
 			Returns(http.StatusOK, "OK", "").
 			Returns(http.StatusNotFound, httpStatusNotFoundMessage, "").
-			Returns(http.StatusBadRequest, httpStatusBadRequestMessage, ""))
+			Returns(http.StatusBadRequest, httpStatusBadRequestMessage, "").
+			Returns(http.StatusInternalServerError, httpStatusInternalServerError, ""))
+
+		subws.Route(subws.PUT(definitions.NamespacedResourcePath(subresourcesvmiGVR)+definitions.SubResourcePath("commitsnapshot")).
+			To(subresourceApp.CommitSnapshotVMIRequestHandler).
+			Consumes(mime.MIME_ANY).
+			Reads(v1.SnapshotOverlayOptions{}).
+			Param(definitions.NamespaceParam(subws)).Param(definitions.NameParam(subws)).
+			Operation(version.Version+"CommitSnapshot").
+			Doc("Commit the copy-on-write overlays of a VirtualMachineInstance back into their base images.").
+			Returns(http.StatusOK, "OK", "").
+			Returns(http.StatusNotFound, httpStatusNotFoundMessage, "").
+			Returns(http.StatusBadRequest, httpStatusBadRequestMessage, "").
+			Returns(http.StatusInternalServerError, httpStatusInternalServerError, ""))
 
 		// Return empty api resource list.
 		// K8s expects to be able to retrieve a resource list for each aggregated
@@ -688,7 +701,11 @@ func (app *virtAPIApp) composeSubresources() {
 						Namespaced: true,
 					},
 					{
-						Name:       "virtualmachineinstances/redefine-checkpoint",
+						Name:       "virtualmachineinstances/externalsnapshot",
+						Namespaced: true,
+					},
+					{
+						Name:       "virtualmachineinstances/commitsnapshot",
 						Namespaced: true,
 					},
 					{
@@ -1352,7 +1369,7 @@ func (app *virtAPIApp) GetGsInfo() func(_ *restful.Request, response *restful.Re
 }
 
 func error_guestfs(err error, response *restful.Response) {
-	res := map[string]interface{}{}
-	res["guestfs"] = map[string]interface{}{"status": "failed", "error": fmt.Sprintf("%v", err)}
+	res := map[string]any{}
+	res["guestfs"] = map[string]any{"status": "failed", "error": fmt.Sprintf("%v", err)}
 	response.WriteHeaderAndJson(http.StatusInternalServerError, res, restful.MIME_JSON)
 }

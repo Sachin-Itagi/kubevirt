@@ -57,6 +57,28 @@ const (
 )
 
 var _ = ginkgo.Describe("Schema", func() {
+	ginkgo.It("should preserve ARM64 UEFI variable storage when reading and copying domain XML", func() {
+		const domainXML = `<domain><os firmware="efi">
+			<type arch="aarch64" machine="virt">hvm</type>
+			<loader readonly="yes" type="rom">/usr/share/edk2/aarch64/QEMU_EFI.qemuvars.fd</loader>
+			<varstore path="/var/run/kubevirt-private/libvirt/qemu/nvram/testvmi_VARS.json" template="/usr/share/edk2/aarch64/vars.secboot.json"/>
+		</os></domain>`
+		var domain DomainSpec
+		Expect(xml.Unmarshal([]byte(domainXML), &domain)).To(Succeed())
+		expectedVarStore := &VarStore{
+			Path:     "/var/run/kubevirt-private/libvirt/qemu/nvram/testvmi_VARS.json",
+			Template: "/usr/share/edk2/aarch64/vars.secboot.json",
+		}
+		Expect(domain.OS.VarStore).To(Equal(expectedVarStore))
+
+		copiedDomain := domain.DeepCopy()
+		domain.OS.VarStore.Path = "/changed.json"
+		Expect(copiedDomain.OS.VarStore).To(Equal(expectedVarStore))
+		xmlBytes, err := xml.Marshal(copiedDomain)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(xmlBytes)).To(ContainSubstring(`<varstore path="/var/run/kubevirt-private/libvirt/qemu/nvram/testvmi_VARS.json" template="/usr/share/edk2/aarch64/vars.secboot.json"></varstore>`))
+	})
+
 	templateToString := func(templateStr, templateInput string) string {
 		tmpl, err := template.New("schema").Parse(templateStr)
 		Expect(err).ToNot(HaveOccurred())
@@ -246,6 +268,11 @@ var _ = ginkgo.Describe("Schema", func() {
 		newDomain.XMLName.Local = ""
 		newDomain.XmlNS = "http://libvirt.org/schemas/domain/qemu/1.0"
 
+		// XMLName is applied during unmarshal but not in original domain
+		for i := range newDomain.Devices.Disks {
+			newDomain.Devices.Disks[i].XMLName.Local = ""
+		}
+
 		Expect(newDomain).To(Equal(domain.Spec))
 	}
 
@@ -434,9 +461,12 @@ var _ = ginkgo.Describe("JSON marshal of the alias of a domain device", func() {
 
 var _ = ginkgo.Describe("LaunchSecurity SEV-SNP", func() {
 	ginkgo.Context("LaunchSecurity round-trip", func() {
-		ginkgo.It("should round-trip SEV-SNP launch security with all fields", func() {
+		// dhCert and session are SEV-only and quoteGenerationService is TDX-only,
+		// so they are deliberately left unset here.
+		ginkgo.It("should round-trip SEV-SNP launch security with every SEV-SNP field", func() {
 			launchSecurity := &LaunchSecurity{
 				Type:            "sev-snp",
+				KernelHashes:    "yes",
 				Policy:          "0x30000",
 				Cbitpos:         "51",
 				ReducedPhysBits: "1",
@@ -445,12 +475,19 @@ var _ = ginkgo.Describe("LaunchSecurity SEV-SNP", func() {
 			xmlBytes, err := xml.Marshal(launchSecurity)
 			Expect(err).ToNot(HaveOccurred())
 
+			// type and kernelHashes must be attributes, the rest child elements.
+			expectedXML := `<LaunchSecurity type="sev-snp" kernelHashes="yes">` +
+				`<cbitpos>51</cbitpos><reducedPhysBits>1</reducedPhysBits><policy>0x30000</policy>` +
+				`</LaunchSecurity>`
+			Expect(string(xmlBytes)).To(Equal(expectedXML))
+
 			var unmarshalled LaunchSecurity
 			err = xml.Unmarshal(xmlBytes, &unmarshalled)
 			Expect(err).ToNot(HaveOccurred())
 
 			expectedLaunchSecurity := LaunchSecurity{
 				Type:            "sev-snp",
+				KernelHashes:    "yes",
 				Policy:          "0x30000",
 				Cbitpos:         "51",
 				ReducedPhysBits: "1",
@@ -589,7 +626,7 @@ var _ = ginkgo.Describe("IOMMU SMMUv3 device", func() {
 			xmlBytes, err := xml.Marshal(iommuDevice)
 			Expect(err).ToNot(HaveOccurred())
 
-			expectedXML := `<iommu model="smmuv3"><driver pciBus="1" accel="on" ats="on" ril="off" ssidSize="20" oas="48"></driver></iommu>`
+			expectedXML := `<iommu model="smmuv3"><driver pciBus="1" accel="on" ats="on" ril="off" ssidsize="20" oas="48"></driver></iommu>`
 			Expect(string(xmlBytes)).To(Equal(expectedXML))
 
 			var unmarshalled IOMMUDevice

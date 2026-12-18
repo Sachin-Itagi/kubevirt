@@ -92,6 +92,19 @@ var _ = Describe("Virt remote commands", func() {
 	})
 
 	Context("client", func() {
+		It("should preserve migration gRPC status errors when the response is nil", func() {
+			mockCmdClient := cmdv1.NewMockCmdClient(gomock.NewController(GinkgoT()))
+			client := newV1Client(mockCmdClient, nil)
+			grpcErr := status.Error(codes.InvalidArgument, "invalid migration request")
+			mockCmdClient.EXPECT().MigrateVirtualMachine(gomock.Any(), gomock.Any()).Return(nil, grpcErr)
+
+			err := client.MigrateVirtualMachine(vmi, &MigrationOptions{})
+
+			Expect(err).To(HaveOccurred())
+			Expect(status.Code(err)).To(Equal(codes.InvalidArgument))
+			Expect(errors.Is(err, grpcErr)).To(BeTrue())
+		})
+
 		It("socket from UID", func() {
 			sock, err := FindSocket(vmi)
 			Expect(err).ToNot(HaveOccurred())
@@ -157,6 +170,7 @@ var _ = Describe("Virt remote commands", func() {
 				testArgs                 = []string{"-v", "2"}
 				testClientErr            = errors.New("client error")
 				testStdOut               = "stdOut"
+				testStdErr               = "stdErr"
 				testTimeoutSeconds int32 = 10
 
 				expectExec = func() *gomock.Call {
@@ -188,19 +202,16 @@ var _ = Describe("Virt remote commands", func() {
 				expectExec().Times(1)
 				client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
 			})
-			It("returns client errors", func() {
-				expectExec().Times(1).Return(&cmdv1.ExecResponse{}, testClientErr)
-				_, _, err := client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
-				Expect(err).To(HaveOccurred())
-			})
-			It("returns exitCode and stdOut if possible", func() {
+			It("returns exitCode, stdOut and stdErr if possible", func() {
 				expectExec().Times(1).Return(&cmdv1.ExecResponse{
 					ExitCode: 1,
 					StdOut:   testStdOut,
+					StdErr:   testStdErr,
 				}, nil)
-				exitCode, stdOut, _ := client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
+				exitCode, stdOut, stdErr, _ := client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
 				Expect(exitCode).To(Equal(1))
 				Expect(stdOut).To(Equal(testStdOut))
+				Expect(stdErr).To(Equal(testStdErr))
 			})
 			It("provide ctx with a shortTimeout", func() {
 				expectExec().Times(1).Do(func(ctx context.Context, _ *cmdv1.ExecRequest, _ ...grpc.CallOption) (*cmdv1.ExecResponse, error) {
@@ -225,33 +236,33 @@ var _ = Describe("Virt remote commands", func() {
 				Expect(err).ToNot(HaveOccurred())
 			})
 
-			It("Exec should propagate gRPC status errors", func() {
-				expectExec().Times(1).Return(
-					nil, status.Errorf(codes.InvalidArgument, "bad exec request"),
-				)
-				_, _, err := client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
-				Expect(err).To(MatchError(ContainSubstring("InvalidArgument")))
-			})
-
-			It("Exec should return legacy Response.Success errors", func() {
-				expectExec().Times(1).Return(&cmdv1.ExecResponse{
+			DescribeTable("Exec should return errors and any output in the response",
+				func(response *cmdv1.ExecResponse, rpcErr error, expectedCode codes.Code,
+					expectedMessage string, expectedExitCode int, expectedStdOut, expectedStdErr string) {
+					expectExec().Times(1).Return(response, rpcErr)
+					exitCode, stdOut, stdErr, err := client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
+					Expect(err).To(MatchError(ContainSubstring(expectedMessage)))
+					Expect(status.Code(err)).To(Equal(expectedCode))
+					Expect(exitCode).To(Equal(expectedExitCode))
+					Expect(stdOut).To(Equal(expectedStdOut))
+					Expect(stdErr).To(Equal(expectedStdErr))
+				},
+				Entry("client error", &cmdv1.ExecResponse{}, testClientErr,
+					codes.Unknown, "client error", 0, "", ""),
+				Entry("invalid request with no response", nil, status.Error(codes.InvalidArgument, "bad exec request"),
+					codes.InvalidArgument, "bad exec request", -1, "", ""),
+				Entry("execution failure with no response", nil, status.Error(codes.Internal, "failed to exec command: guest agent unavailable"),
+					codes.Internal, "failed to exec command: guest agent unavailable", -1, "", ""),
+				Entry("legacy Response.Success error", &cmdv1.ExecResponse{
 					Response: &cmdv1.Response{Success: false, Message: "legacy exec error"},
-				}, nil)
-				_, _, err := client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
-				Expect(err).To(MatchError(ContainSubstring("legacy exec error")))
-			})
-
-			It("Exec should return exitCode and stdOut even on legacy error", func() {
-				expectExec().Times(1).Return(&cmdv1.ExecResponse{
+				}, nil, codes.Unknown, "legacy exec error", 0, "", ""),
+				Entry("legacy error with partial output", &cmdv1.ExecResponse{
 					ExitCode: 42,
 					StdOut:   "partial output",
+					StdErr:   "partial error",
 					Response: &cmdv1.Response{Success: false, Message: "exec failed"},
-				}, nil)
-				exitCode, stdOut, err := client.Exec(testDomainName, testCommand, testArgs, testTimeoutSeconds)
-				Expect(err).To(HaveOccurred())
-				Expect(exitCode).To(Equal(42))
-				Expect(stdOut).To(Equal("partial output"))
-			})
+				}, nil, codes.Unknown, "exec failed", 42, "partial output", "partial error"),
+			)
 
 			It("GuestPing should propagate gRPC status errors", func() {
 				expectGuestPing().Times(1).Return(
@@ -300,41 +311,6 @@ var _ = Describe("Virt remote commands", func() {
 				vmi := api.NewMinimalVMI("test")
 				_, err := client.GetScreenshot(vmi)
 				Expect(err).To(MatchError(ContainSubstring("no display")))
-			})
-
-			It("RedefineCheckpoint should succeed", func() {
-				mockCmdClient.EXPECT().RedefineCheckpoint(gomock.Any(), gomock.Any()).Return(
-					&cmdv1.RedefineCheckpointResponse{
-						Response: &cmdv1.Response{Success: true},
-					}, nil,
-				)
-				vmi := api.NewMinimalVMI("test")
-				checkpointInvalid, err := client.RedefineCheckpoint(vmi, nil)
-				Expect(err).ToNot(HaveOccurred())
-				Expect(checkpointInvalid).To(BeFalse())
-			})
-
-			It("RedefineCheckpoint should propagate gRPC status errors", func() {
-				mockCmdClient.EXPECT().RedefineCheckpoint(gomock.Any(), gomock.Any()).Return(
-					nil, status.Errorf(codes.Internal, "checkpoint error"),
-				)
-				vmi := api.NewMinimalVMI("test")
-				checkpointInvalid, err := client.RedefineCheckpoint(vmi, nil)
-				Expect(err).To(MatchError(ContainSubstring("Internal")))
-				Expect(checkpointInvalid).To(BeFalse())
-			})
-
-			It("RedefineCheckpoint should return legacy error with CheckpointInvalid", func() {
-				mockCmdClient.EXPECT().RedefineCheckpoint(gomock.Any(), gomock.Any()).Return(
-					&cmdv1.RedefineCheckpointResponse{
-						Response:          &cmdv1.Response{Success: false, Message: "invalid checkpoint"},
-						CheckpointInvalid: true,
-					}, nil,
-				)
-				vmi := api.NewMinimalVMI("test")
-				checkpointInvalid, err := client.RedefineCheckpoint(vmi, nil)
-				Expect(err).To(MatchError(ContainSubstring("invalid checkpoint")))
-				Expect(checkpointInvalid).To(BeTrue())
 			})
 
 			It("GetVMStats should succeed", func() {

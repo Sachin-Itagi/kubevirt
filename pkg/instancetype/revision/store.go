@@ -41,7 +41,6 @@ import (
 	"kubevirt.io/kubevirt/pkg/instancetype/apply"
 	"kubevirt.io/kubevirt/pkg/instancetype/find"
 	preferenceFind "kubevirt.io/kubevirt/pkg/instancetype/preference/find"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/util/gvk"
 )
 
@@ -121,7 +120,7 @@ func syncInferFromVolumeFailurePolicy(matcher virtv1.Matcher, statusRef *virtv1.
 	if matcherInferFromVolumeFailurePolicy != nil {
 		if statusRef.InferFromVolumeFailurePolicy == nil || (statusRef.InferFromVolumeFailurePolicy != nil &&
 			*matcherInferFromVolumeFailurePolicy != *statusRef.InferFromVolumeFailurePolicy) {
-			statusRef.InferFromVolumeFailurePolicy = pointer.P(*matcherInferFromVolumeFailurePolicy)
+			statusRef.InferFromVolumeFailurePolicy = new(*matcherInferFromVolumeFailurePolicy)
 		}
 	}
 }
@@ -280,12 +279,10 @@ func CreateControllerRevision(vm *virtv1.VirtualMachine, object runtime.Object) 
 	metaObj.SetManagedFields(nil)
 
 	return &appsv1.ControllerRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            revisionName,
-			Namespace:       vm.Namespace,
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vm, virtv1.VirtualMachineGroupVersionKind)},
-			Labels:          revisionLabels,
-		},
+		Name:            revisionName,
+		Namespace:       vm.Namespace,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(vm, virtv1.VirtualMachineGroupVersionKind)},
+		Labels:          revisionLabels,
 		Data: runtime.RawExtension{
 			Object: obj,
 		},
@@ -299,7 +296,8 @@ func (h *revisionHandler) storeControllerRevision(vm *virtv1.VirtualMachine, obj
 	}
 
 	createdRevision, err := h.virtClient.AppsV1().ControllerRevisions(revision.Namespace).Create(
-		context.Background(), revision, metav1.CreateOptions{})
+		context.Background(), revision, metav1.CreateOptions{},
+	)
 	if err != nil {
 		if !errors.IsAlreadyExists(err) {
 			return nil, fmt.Errorf("failed to create ControllerRevision: %w", err)
@@ -307,7 +305,8 @@ func (h *revisionHandler) storeControllerRevision(vm *virtv1.VirtualMachine, obj
 
 		// Grab the existing revision to check the data it contains
 		existingRevision, err := h.virtClient.AppsV1().ControllerRevisions(revision.Namespace).Get(
-			context.Background(), revision.Name, metav1.GetOptions{})
+			context.Background(), revision.Name, metav1.GetOptions{},
+		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get ControllerRevision: %w", err)
 		}

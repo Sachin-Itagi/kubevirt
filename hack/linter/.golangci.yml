@@ -29,6 +29,7 @@ linters:
     - nolintlint
     - rowserrcheck
     - staticcheck
+    - testpackage
     - unconvert
     - unused
     - whitespace
@@ -92,11 +93,17 @@ linters:
         - condition
         - return
       ignored-functions:
+        - ^Consistently$
+        - ^ConsistentlyWithOffset$
         - ^Eventually$
         - ^EventuallyWithOffset$
         - ^ExpectWithOffset$
         - ^console\.ExpectBatch$
         - ^console\.RunCommand$
+        - ^console\.RunCommandAndStoreOutput$
+        - ^console\.SafeExpectBatch$
+        - ^console\.SafeExpectBatchWithResponse$
+        - ^libnet\.VerifyDynamicInterfaceChange$
     nolintlint:
       require-explanation: false # don't require an explanation for nolint directives
       require-specific: false # don't require nolint directives to be specific about which linter is being skipped
@@ -124,32 +131,85 @@ linters:
       - linters:
           - staticcheck
         text: 'SA1019: checks.SkipTestIfNoCPUManager'
+      # Existing in-package tests in directories already covered by lint-paths.txt.
+      - linters: [testpackage]
+        path: 'pkg/downwardmetrics/scraper/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/dra/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/common/client/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/common/labels/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/common/vmisync/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-controller/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-exportproxy/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-handler/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-handler/collector/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-handler/domainstats/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-handler/gpuinfo/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-handler/migrationdomainstats/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/metrics/virt-synchronization-controller/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/monitoring/rules/alerts/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/storage/oci/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/virt-handler/ksm/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/virt-launcher/virtwrap/access-credentials/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/virt-launcher/virtwrap/agent-poller/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/virt-launcher/virtwrap/converter/arch/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/virt-launcher/virtwrap/network/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'pkg/virt-launcher/virtwrap/storage/diskdriver/[^/]+_test[.]go$'
+      - linters: [testpackage]
+        path: 'tests/integration/framework/[^/]+_test[.]go$'
       - linters:
           - mnd
         source: 'Log\.V\('
+      - linters:
+          - mnd
+        source: 'WithTimeout\('
+      - linters:
+          - mnd
+        source: 'WithPolling\('
     paths:
+      - tests/compute/cex_dra\.go$
+      - tests/compute/console\.go$
+      - tests/compute/cpu\.go$
+      - tests/compute/credentials\.go$
+      - tests/compute/domain_resilience\.go$
+      - tests/compute/dra\.go$
+      - tests/compute/eviction\.go$
+      - tests/compute/guest_agent\.go$
+      - tests/compute/guest_agent_probe_pause\.go$
+      - tests/compute/memory\.go$
+      - tests/compute/pcihole64\.go$
+      - tests/compute/subresources/migrate\.go$
+      - tests/compute/subresources/openapi\.go$
+      - tests/compute/subresources/rbac\.go$
+      - tests/compute/subresources/reset\.go$
+      - tests/compute/subresources/usbredir\.go$
+      - tests/compute/vm_lifecycle\.go$
+      - tests/compute/vmi_memory_overhead\.go$
+      - tests/compute/vmi_slow_startup\.go$
+      - tests/compute/vmidefaults\.go$
       - third_party$
       - builtin$
       - examples$
       - (^|/)vendor/
-      - tests/network/bindingplugin_macvtap\.go$
-      - tests/network/dual_stack_cluster\.go$
-      - tests/network/framework\.go$
-      - tests/network/hotplug_bridge\.go$
-      - tests/network/hotplug_sriov\.go$
-      - tests/network/link_state\.go$
-      - tests/network/networkpolicy\.go$
-      - tests/network/port_forward\.go$
-      - tests/network/primary_pod_network\.go$
-      - tests/network/probes\.go$
-      - tests/network/services\.go$
-      - tests/network/sriov\.go$
-      - tests/network/vmi_infosource\.go$
-      - tests/network/vmi_istio\.go$
-      - tests/network/vmi_lifecycle\.go$
-      - tests/network/vmi_multus\.go$
-      - tests/network/vmi_networking\.go$
-      - tests/network/vmi_subdomain\.go$
 formatters:
   enable:
     - gofmt
@@ -157,32 +217,37 @@ formatters:
     - goimports
   settings:
     gofumpt:
-      extra-rules: true
+      extra:
+        group-params: true
+        clothe-returns: true
+        balance-calls: true
     goimports:
       local-prefixes:
         - kubevirt.io/kubevirt
   exclusions:
     generated: lax
     paths:
+      - tests/compute/cex_dra\.go$
+      - tests/compute/console\.go$
+      - tests/compute/cpu\.go$
+      - tests/compute/credentials\.go$
+      - tests/compute/domain_resilience\.go$
+      - tests/compute/dra\.go$
+      - tests/compute/eviction\.go$
+      - tests/compute/guest_agent\.go$
+      - tests/compute/guest_agent_probe_pause\.go$
+      - tests/compute/memory\.go$
+      - tests/compute/pcihole64\.go$
+      - tests/compute/subresources/migrate\.go$
+      - tests/compute/subresources/openapi\.go$
+      - tests/compute/subresources/rbac\.go$
+      - tests/compute/subresources/reset\.go$
+      - tests/compute/subresources/usbredir\.go$
+      - tests/compute/vm_lifecycle\.go$
+      - tests/compute/vmi_memory_overhead\.go$
+      - tests/compute/vmi_slow_startup\.go$
+      - tests/compute/vmidefaults\.go$
       - third_party$
       - builtin$
       - examples$
       - (^|/)vendor/
-      - tests/network/bindingplugin_macvtap\.go$
-      - tests/network/dual_stack_cluster\.go$
-      - tests/network/framework\.go$
-      - tests/network/hotplug_bridge\.go$
-      - tests/network/hotplug_sriov\.go$
-      - tests/network/link_state\.go$
-      - tests/network/networkpolicy\.go$
-      - tests/network/port_forward\.go$
-      - tests/network/primary_pod_network\.go$
-      - tests/network/probes\.go$
-      - tests/network/services\.go$
-      - tests/network/sriov\.go$
-      - tests/network/vmi_infosource\.go$
-      - tests/network/vmi_istio\.go$
-      - tests/network/vmi_lifecycle\.go$
-      - tests/network/vmi_multus\.go$
-      - tests/network/vmi_networking\.go$
-      - tests/network/vmi_subdomain\.go$

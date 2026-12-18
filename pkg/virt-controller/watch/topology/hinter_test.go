@@ -6,11 +6,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	g "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/tools/cache"
-
-	"kubevirt.io/kubevirt/pkg/pointer"
 
 	virtv1 "kubevirt.io/api/core/v1"
 )
@@ -53,7 +50,7 @@ var _ = Describe("Hinter", func() {
 		g.Expect(GetTscFrequencyRequirement(vmi).Type).ToNot(g.Equal(NotRequired))
 		g.Expect(hinter.TopologyHintsForVMI(vmi)).To(g.Equal(
 			&virtv1.TopologyHints{
-				TSCFrequency: pointer.P(int64(12)),
+				TSCFrequency: new(int64(12)),
 			},
 		))
 	})
@@ -90,7 +87,7 @@ func hinterWithNodes(nodes ...*v1.Node) *topologyHinter {
 	return &topologyHinter{
 		clusterConfig: stubClusterConfigurer{},
 		nodeStore: &cache.FakeCustomStore{
-			ListFunc: func() []interface{} {
+			ListFunc: func() []any {
 				return NodesToObjects(nodes...)
 			},
 		},
@@ -100,21 +97,21 @@ func hinterWithNodes(nodes ...*v1.Node) *topologyHinter {
 func hinterWithVMIs(vmis ...*virtv1.VirtualMachineInstance) *topologyHinter {
 	return &topologyHinter{
 		vmiStore: &cache.FakeCustomStore{
-			ListFunc: func() []interface{} {
+			ListFunc: func() []any {
 				return VMIsToObjects(vmis...)
 			},
 		},
 	}
 }
 
-func NodesToObjects(nodes ...*v1.Node) (objs []interface{}) {
+func NodesToObjects(nodes ...*v1.Node) (objs []any) {
 	for i := range nodes {
 		objs = append(objs, nodes[i])
 	}
 	return
 }
 
-func VMIsToObjects(vmis ...*virtv1.VirtualMachineInstance) (objs []interface{}) {
+func VMIsToObjects(vmis ...*virtv1.VirtualMachineInstance) (objs []any) {
 	for i := range vmis {
 		objs = append(objs, vmis[i])
 	}
@@ -133,29 +130,23 @@ func NodeWithTSC(name string, frequency int64, scalable bool, schedulable ...int
 	}
 
 	return &v1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   name,
-			Labels: labels,
-		},
+		Name:   name,
+		Labels: labels,
 	}
 }
 
 func NodeWithInvalidTSC(name string) *v1.Node {
 	return &v1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-			Labels: map[string]string{
-				TSCFrequencyLabel: fmt.Sprintf("%v", "a"+rand.String(5)),
-				TSCScalableLabel:  fmt.Sprintf("%v", rand.String(10)),
-			},
+		Name: name,
+		Labels: map[string]string{
+			TSCFrequencyLabel: fmt.Sprintf("%v", "a"+rand.String(5)),
+			TSCScalableLabel:  fmt.Sprintf("%v", rand.String(10)),
 		},
 	}
 }
 func vmiWithoutTSCFrequency(vmiName string) *virtv1.VirtualMachineInstance {
 	return &virtv1.VirtualMachineInstance{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: vmiName,
-		},
+		Name: vmiName,
 		Spec: virtv1.VirtualMachineInstanceSpec{
 			Domain: virtv1.DomainSpec{
 				CPU: &virtv1.CPU{
@@ -173,9 +164,7 @@ func vmiWithoutTSCFrequency(vmiName string) *virtv1.VirtualMachineInstance {
 
 func vmiWithTSCFrequencyOnNode(vmiName string, frequency int64, nodename string) *virtv1.VirtualMachineInstance {
 	return &virtv1.VirtualMachineInstance{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: vmiName,
-		},
+		Name: vmiName,
 		Spec: virtv1.VirtualMachineInstanceSpec{
 			Domain: virtv1.DomainSpec{
 				CPU: &virtv1.CPU{

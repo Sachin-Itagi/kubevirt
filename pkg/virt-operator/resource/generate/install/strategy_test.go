@@ -40,6 +40,8 @@ import (
 	v1 "kubevirt.io/api/core/v1"
 
 	"kubevirt.io/kubevirt/pkg/pointer"
+	vap "kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/components/validatingadmissionpolicies"
+
 	//"kubevirt.io/kubevirt/pkg/virt-operator/resource/apply"
 	"kubevirt.io/kubevirt/pkg/virt-operator/util"
 )
@@ -50,9 +52,7 @@ var _ = Describe("Install Strategy", func() {
 
 	getConfig := func(registry, version string) *util.KubeVirtDeploymentConfig {
 		return util.GetTargetConfigFromKV(&v1.KubeVirt{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: namespace,
-			},
+			Namespace: namespace,
 			Spec: v1.KubeVirtSpec{
 				ImageRegistry: registry,
 				ImageTag:      version,
@@ -64,9 +64,7 @@ var _ = Describe("Install Strategy", func() {
 
 	getConfigWith := func(kvConfig v1.KubeVirtConfiguration) *util.KubeVirtDeploymentConfig {
 		return util.GetTargetConfigFromKV(&v1.KubeVirt{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: namespace,
-			},
+			Namespace: namespace,
 			Spec: v1.KubeVirtSpec{
 				ImageRegistry: "fake-registry",
 				ImageTag:      "v9.9.9",
@@ -115,9 +113,9 @@ var _ = Describe("Install Strategy", func() {
 
 			data := string(dumpInstallStrategyToBytes(strategy))
 
-			entries := strings.Split(data, "---")
+			entries := strings.SplitSeq(data, "---")
 
-			for _, entry := range entries {
+			for entry := range entries {
 				entry := strings.TrimSpace(entry)
 				if entry == "" {
 					continue
@@ -241,6 +239,25 @@ var _ = Describe("Install Strategy", func() {
 				Expect(equality.Semantic.DeepEqual(original, converted)).To(BeTrue())
 			}
 		})
+
+		It("should install the host-device ValidatingAdmissionPolicy and its binding", func() {
+			strategy, err := GenerateCurrentInstallStrategy(config, "openshift-monitoring", namespace)
+			Expect(err).NotTo(HaveOccurred())
+
+			var foundPolicy, foundBinding bool
+			for _, policy := range strategy.ValidatingAdmissionPolicies() {
+				if policy.Name == vap.HostDevicesRestrictionPolicyName {
+					foundPolicy = true
+				}
+			}
+			for _, binding := range strategy.ValidatingAdmissionPolicyBindings() {
+				if binding.Name == vap.HostDevicesRestrictionBindingName {
+					foundBinding = true
+				}
+			}
+			Expect(foundPolicy).To(BeTrue())
+			Expect(foundBinding).To(BeTrue())
+		})
 	})
 
 	Context("RoleAggregationStrategy", func() {
@@ -312,22 +329,16 @@ var _ = Describe("Install Strategy", func() {
 			var configMaps []*corev1.ConfigMap
 
 			configMaps = append(configMaps, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "test1",
-					CreationTimestamp: metav1.Time{},
-				},
+				Name:              "test1",
+				CreationTimestamp: metav1.Time{},
 			})
 			configMaps = append(configMaps, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "test2",
-					CreationTimestamp: metav1.Now(),
-				},
+				Name:              "test2",
+				CreationTimestamp: metav1.Now(),
 			})
 			configMaps = append(configMaps, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              "test3",
-					CreationTimestamp: metav1.Time{},
-				},
+				Name:              "test3",
+				CreationTimestamp: metav1.Time{},
 			})
 
 			configMap := mostRecentConfigMap(configMaps)
@@ -345,14 +356,12 @@ var _ = Describe("Install Strategy", func() {
 			data := string(dumpInstallStrategyToBytes(strategy))
 
 			configMap := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					GenerateName: "plaintext-install-strategy",
-					Namespace:    config.GetNamespace(),
-					Annotations: map[string]string{
-						v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-						v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-					},
+				GenerateName: "plaintext-install-strategy",
+				Namespace:    config.GetNamespace(),
+				Annotations: map[string]string{
+					v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+					v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+					v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
 				},
 				Data: map[string]string{
 					"manifests": data,
@@ -529,12 +538,12 @@ var _ = Describe("Install Strategy", func() {
 
 func newSA(namespace string, name string) *corev1.ServiceAccount {
 	return &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 	}
 }
 
 func newNS(name string) *corev1.Namespace {
 	return &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Name: name,
 	}
 }

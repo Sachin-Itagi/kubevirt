@@ -38,8 +38,9 @@ service Cmd {
   rpc GetDomainDirtyRateStats(EmptyRequest) returns (DirtyRateStatsResponse) {}
   rpc GetScreenshot(VMIRequest) returns (ScreenshotResponse) {}
   rpc BackupVirtualMachine(BackupRequest) returns (Response) {}
-  rpc RedefineCheckpoint(RedefineCheckpointRequest) returns (RedefineCheckpointResponse) {}
   rpc GetVMStats(VMStatsRequest) returns (VMStatsResponse) {}
+  rpc ExternalSnapshot(ExternalSnapshotRequest) returns (Response) {}
+  rpc CommitSnapshot(CommitSnapshotRequest) returns (Response) {}
 }
 
 message QemuVersionResponse {
@@ -184,6 +185,7 @@ message ExecResponse {
   Response response = 1;
   int32 exitCode = 2;
   string stdOut = 3;
+  string stdErr = 4;
 }
 
 message GuestPingRequest {
@@ -234,16 +236,6 @@ message ScreenshotResponse {
 message BackupRequest {
   VMI vmi = 1;
   bytes options = 2;
-}
-
-message RedefineCheckpointRequest {
-  VMI vmi = 1;
-  bytes checkpoint = 2;
-}
-
-message RedefineCheckpointResponse {
-  Response response = 1;
-  bool checkpointInvalid = 2;
 }
 
 message DomainStatsRequest {}
@@ -308,4 +300,15 @@ message VMStatsResponse {
   Response guestGetMemoryBlocks = 18;
   Response guestGetFsInfo = 19;
   Response guestGetDevices = 20;
+}
+
+message ExternalSnapshotRequest {
+  VMI vmi = 1;
+  string overlayDir = 2;
+  repeated string volumes = 3;
+}
+
+message CommitSnapshotRequest {
+  VMI vmi = 1;
+  string overlayDir = 2;
 }

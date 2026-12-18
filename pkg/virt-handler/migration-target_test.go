@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	v1 "kubevirt.io/api/core/v1"
 	api2 "kubevirt.io/client-go/api"
 	"kubevirt.io/client-go/kubecli"
@@ -55,11 +56,9 @@ import (
 	controllertesting "kubevirt.io/kubevirt/pkg/controller/testing"
 	diskutils "kubevirt.io/kubevirt/pkg/ephemeral-disk-utils"
 	"kubevirt.io/kubevirt/pkg/hypervisor"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/safepath"
 	"kubevirt.io/kubevirt/pkg/storage/cbt"
 	"kubevirt.io/kubevirt/pkg/testutils"
-	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
 	virtcache "kubevirt.io/kubevirt/pkg/virt-handler/cache"
 	cmdclient "kubevirt.io/kubevirt/pkg/virt-handler/cmd-client"
 	container_disk "kubevirt.io/kubevirt/pkg/virt-handler/container-disk"
@@ -82,17 +81,13 @@ func decentralizedTargetAbortMigrationState(targetMigrationUID types.UID, target
 		StartTimestamp: &start,
 		AbortRequested: abortRequested,
 		SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-			VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-				Node:                      sourceNode,
-				SyncAddress:               &syncAddress,
-				VirtualMachineInstanceUID: pointer.P(sourceVMIUID),
-			},
+			Node:                      sourceNode,
+			SyncAddress:               &syncAddress,
+			VirtualMachineInstanceUID: new(sourceVMIUID),
 		},
 		TargetState: &v1.VirtualMachineInstanceMigrationTargetState{
-			VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-				Node:         targetNode,
-				MigrationUID: targetMigrationUID,
-			},
+			Node:         targetNode,
+			MigrationUID: targetMigrationUID,
 		},
 	}
 }
@@ -117,6 +112,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 
 		networkBindingPluginMemoryCalculator *stubMemoryOverheadCalculator
 		migrationTargetPasstRepairHandler    *stubTargetPasstRepairHandler
+
+		ghostRecordStore *virtcache.GhostRecordStore
 	)
 
 	const host = "master"
@@ -142,8 +139,13 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		createVMI(vmi)
 	}
 
+	// Built per call: a few specs override controller.host after construction.
+	arbiter := func() *Arbiter {
+		return newTestArbiter(controller.BaseController, map[role]vmiController{roleTarget: controller})
+	}
+
 	sanityExecute := func() {
-		controllertesting.SanityExecute(controller, []cache.Store{
+		controllertesting.SanityExecute(arbiter(), []cache.Store{
 			controller.domainStore, controller.vmiStore,
 		}, Default)
 	}
@@ -164,7 +166,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		vmiShareDir := GinkgoT().TempDir()
 		ghostCacheDir := GinkgoT().TempDir()
 
-		_ = virtcache.InitializeGhostRecordCache(virtcache.NewIterableCheckpointManager(ghostCacheDir, GinkgoT().TempDir()))
+		ghostRecordStore = virtcache.InitializeGhostRecordCache(virtcache.NewIterableCheckpointManager(ghostCacheDir, GinkgoT().TempDir()))
 
 		Expect(os.MkdirAll(filepath.Join(vmiShareDir, "var", "run", "kubevirt"), 0755)).To(Succeed())
 
@@ -188,12 +190,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		virtfakeClient = kubevirtfake.NewSimpleClientset()
 		ctrl := gomock.NewController(GinkgoT())
 		virtClient = kubecli.NewMockKubevirtClient(ctrl)
-		virtClient.EXPECT().VirtualMachineInstance(metav1.NamespaceDefault).Return(virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault)).AnyTimes()
-		kv := &v1.KubeVirtConfiguration{
-			DeveloperConfiguration: &v1.DeveloperConfiguration{
-				FeatureGates: []string{featuregate.PasstBinding},
-			},
-		}
+		virtClient.EXPECT().GeneratedKubeVirtClient().Return(virtfakeClient).AnyTimes()
+		kv := &v1.KubeVirtConfiguration{}
 
 		config, _, _ := testutils.NewFakeClusterConfigUsingKVConfig(kv)
 
@@ -215,7 +213,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 
 		migrationProxy := migrationproxy.NewMigrationProxyManager(tlsConfig, tlsConfig, config)
 		launcherClientManager := &launcherclients.MockLauncherClientManager{
-			Initialized: true,
+			Initialized:      true,
+			GhostRecordStore: ghostRecordStore,
 		}
 		migrationTargetPasstRepairHandler = &stubTargetPasstRepairHandler{isHandleMigrationTargetCalled: false}
 
@@ -224,6 +223,11 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			virtClient,
 			host,
 			"127.1.1.1", // migration ip address
+			workqueue.NewTypedRateLimitingQueueWithConfig(
+				workqueue.DefaultTypedControllerRateLimiter[string](),
+				workqueue.TypedRateLimitingQueueConfig[string]{Name: "virt-handler-target"},
+			),
+			virtcontroller.NewUIDTrackingControllerExpectations(virtcontroller.NewControllerExpectations()),
 			launcherClientManager,
 			vmiInformer,
 			domainInformer,
@@ -492,7 +496,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		domain.Spec.Metadata.KubeVirt.Migration = &api.MigrationMetadata{
 			UID:            "123",
 			StartTimestamp: &startTimestamp,
-			EndTimestamp:   pointer.P(nowTimeStamp),
+			EndTimestamp:   new(nowTimeStamp),
 		}
 
 		addVMI(vmi, domain)
@@ -527,9 +531,9 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			SourceNode:                     "othernode",
 			MigrationUID:                   "123",
 			TargetNodeDomainDetected:       true,
-			TargetNodeDomainReadyTimestamp: pointer.P(metav1.Now()),
-			StartTimestamp:                 pointer.P(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
-			EndTimestamp:                   pointer.P(metav1.Now()),
+			TargetNodeDomainReadyTimestamp: new(metav1.Now()),
+			StartTimestamp:                 new(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
+			EndTimestamp:                   new(metav1.Now()),
 		}
 
 		cpuTopology := &v1.CPU{
@@ -553,8 +557,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 
 		domain.Spec.Metadata.KubeVirt.Migration = &api.MigrationMetadata{
 			UID:            "123",
-			StartTimestamp: pointer.P(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
-			EndTimestamp:   pointer.P(metav1.Now()),
+			StartTimestamp: new(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
+			EndTimestamp:   new(metav1.Now()),
 		}
 
 		addVMI(vmi, domain)
@@ -589,9 +593,9 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			SourceNode:                     "othernode",
 			MigrationUID:                   "123",
 			TargetNodeDomainDetected:       true,
-			TargetNodeDomainReadyTimestamp: pointer.P(metav1.Now()),
+			TargetNodeDomainReadyTimestamp: new(metav1.Now()),
 			StartTimestamp:                 &pastTime,
-			EndTimestamp:                   pointer.P(metav1.Now()),
+			EndTimestamp:                   new(metav1.Now()),
 		}
 		cpuTopology := &v1.CPU{
 			Sockets: 1,
@@ -612,7 +616,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		domain.Spec.Metadata.KubeVirt.Migration = &api.MigrationMetadata{
 			UID:            "123",
 			StartTimestamp: &pastTime,
-			EndTimestamp:   pointer.P(metav1.Now()),
+			EndTimestamp:   new(metav1.Now()),
 		}
 
 		addVMI(vmi, domain)
@@ -646,9 +650,9 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			SourceNode:                     "othernode",
 			MigrationUID:                   "123",
 			TargetNodeDomainDetected:       true,
-			TargetNodeDomainReadyTimestamp: pointer.P(metav1.Now()),
-			StartTimestamp:                 pointer.P(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
-			EndTimestamp:                   pointer.P(metav1.Now()),
+			TargetNodeDomainReadyTimestamp: new(metav1.Now()),
+			StartTimestamp:                 new(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
+			EndTimestamp:                   new(metav1.Now()),
 		}
 
 		domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
@@ -656,8 +660,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 
 		domain.Spec.Metadata.KubeVirt.Migration = &api.MigrationMetadata{
 			UID:            "123",
-			StartTimestamp: pointer.P(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
-			EndTimestamp:   pointer.P(metav1.Now()),
+			StartTimestamp: new(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
+			EndTimestamp:   new(metav1.Now()),
 		}
 
 		addVMI(vmi, domain)
@@ -689,9 +693,9 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			SourceNode:                     "othernode",
 			MigrationUID:                   "123",
 			TargetNodeDomainDetected:       true,
-			TargetNodeDomainReadyTimestamp: pointer.P(metav1.Now()),
-			StartTimestamp:                 pointer.P(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
-			EndTimestamp:                   pointer.P(metav1.Now()),
+			TargetNodeDomainReadyTimestamp: new(metav1.Now()),
+			StartTimestamp:                 new(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
+			EndTimestamp:                   new(metav1.Now()),
 		}
 
 		domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
@@ -699,8 +703,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 
 		domain.Spec.Metadata.KubeVirt.Migration = &api.MigrationMetadata{
 			UID:            "123",
-			StartTimestamp: pointer.P(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
-			EndTimestamp:   pointer.P(metav1.Now()),
+			StartTimestamp: new(metav1.NewTime(metav1.Now().Add(-1 * time.Minute))),
+			EndTimestamp:   new(metav1.Now()),
 		}
 
 		addVMI(vmi, domain)
@@ -730,7 +734,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			SourceNode:   "othernode",
 			MigrationUID: "123",
 			Failed:       true,
-			EndTimestamp: pointer.P(metav1.Now()),
+			EndTimestamp: new(metav1.Now()),
 		}
 		vmi = addActivePods(vmi, podTestUUID, host)
 
@@ -738,6 +742,40 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 
 		client.EXPECT().SignalTargetPodCleanup(vmi)
 		sanityExecute()
+	})
+
+	It("should release the target node claim when a migration fails before its domain ran", func() {
+		vmi := api2.NewMinimalVMI("testvmi")
+		vmi.UID = vmiTestUUID
+		vmi.ObjectMeta.ResourceVersion = "1"
+		vmi.Status.Phase = v1.Running
+		vmi.Labels = make(map[string]string)
+		vmi.Status.NodeName = "othernode"
+		vmi.Labels[v1.MigrationTargetNodeNameLabel] = host
+		vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
+			TargetNode:   host,
+			SourceNode:   "othernode",
+			MigrationUID: "123",
+			Failed:       true,
+			Completed:    true,
+			EndTimestamp: new(metav1.Now()),
+		}
+		vmi = addActivePods(vmi, podTestUUID, host)
+
+		// The target domain was defined but never ran. finalCleanup still has to be
+		// reached: dropping the migration target node label is how this node hands the
+		// VMI back, and nothing else removes it.
+		domain := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+		domain.Status.Status = api.Shutoff
+		addVMI(vmi, domain)
+
+		client.EXPECT().SignalTargetPodCleanup(gomock.Any())
+		arbiter().Execute()
+
+		updatedVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), vmi.Name, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updatedVMI.Labels).ToNot(HaveKey(v1.MigrationTargetNodeNameLabel))
+		Expect(migrationTargetOwns(updatedVMI, host)).To(BeFalse())
 	})
 
 	It("should wait for source abort completion before marking migration failed on target", func() {
@@ -755,7 +793,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		vmi = addActivePods(vmi, podTestUUID, host)
 		createVMI(vmi)
 
-		controller.Execute()
+		arbiter().Execute()
 
 		inProgressVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), vmi.Name, metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
@@ -776,7 +814,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		controller.queue.Add(key)
 
 		client.EXPECT().SignalTargetPodCleanup(gomock.Any())
-		controller.Execute()
+		arbiter().Execute()
 
 		testutils.ExpectEvent(recorder, VMIAbortingMigration)
 
@@ -820,7 +858,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		addVMI(vmi, domain)
 
 		client.EXPECT().SignalTargetPodCleanup(gomock.Any())
-		controller.Execute()
+		arbiter().Execute()
 
 		testutils.ExpectEvent(recorder, domainFailureReason)
 		Expect(recorder.Events).NotTo(Receive(ContainSubstring(VMIAbortingMigration)))
@@ -852,7 +890,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		domain.Status.Status = api.Running
 		addVMI(vmi, domain)
 
-		controller.Execute()
+		arbiter().Execute()
 
 		updatedVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), vmi.Name, metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred())
@@ -946,7 +984,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		It("does not finalize target abort until source migration has completed", func() {
 			proxyKey := setupDecentralizedTargetAbortWithProxy()
 
-			controller.Execute()
+			arbiter().Execute()
 
 			updatedVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), "testvmi", metav1.GetOptions{})
 			Expect(err).NotTo(HaveOccurred())
@@ -978,7 +1016,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		It("should keep the migration proxy listening until the source abort has completed", func() {
 			proxyKey := setupDecentralizedTargetAbortWithProxy()
 
-			controller.Execute()
+			arbiter().Execute()
 
 			Expect(controller.migrationProxy.GetTargetListenerPorts(proxyKey)).NotTo(BeEmpty())
 
@@ -1059,10 +1097,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		vmi.Spec.Volumes = []v1.Volume{
 			{
 				Name: "testvol",
-				VolumeSource: v1.VolumeSource{
-					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-						PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{ClaimName: "testclaim"},
-					},
+				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+					ClaimName: "testclaim",
 				},
 			},
 		}
@@ -1071,7 +1107,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 				Name: "testvol",
 				PersistentVolumeClaimInfo: &v1.PersistentVolumeClaimInfo{
 					ClaimName:  "testclaim",
-					VolumeMode: pointer.P(k8sv1.PersistentVolumeFilesystem),
+					VolumeMode: new(k8sv1.PersistentVolumeFilesystem),
 					Capacity: k8sv1.ResourceList{
 						k8sv1.ResourceStorage: resource.MustParse("1Gi"),
 					},
@@ -1092,7 +1128,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			SourceNode:   "othernode",
 			MigrationUID: "123",
 			Failed:       true,
-			EndTimestamp: pointer.P(metav1.Now()),
+			EndTimestamp: new(metav1.Now()),
 		}
 		vmi = addActivePods(vmi, podTestUUID, host)
 
@@ -1125,7 +1161,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			SourceNode:   "othernode",
 			MigrationUID: "123",
 			Failed:       true,
-			EndTimestamp: pointer.P(metav1.Now()),
+			EndTimestamp: new(metav1.Now()),
 		}
 		vmi = addActivePods(vmi, podTestUUID, host)
 
@@ -1156,7 +1192,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			MigrationUID:             "123",
 			TargetNodeDomainDetected: true,
 			StartTimestamp:           &pastTime,
-			EndTimestamp:             pointer.P(metav1.Now()),
+			EndTimestamp:             new(metav1.Now()),
 			Completed:                true,
 		}
 
@@ -1165,16 +1201,16 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 		domain.Spec.Metadata.KubeVirt.Migration = &api.MigrationMetadata{
 			UID:            "123",
 			StartTimestamp: &pastTime,
-			EndTimestamp:   pointer.P(metav1.Now()),
+			EndTimestamp:   new(metav1.Now()),
 		}
 
-		Expect(virtcache.GhostRecordGlobalStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
+		Expect(ghostRecordStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
 		addVMI(vmi, domain)
 
 		client.EXPECT().FinalizeVirtualMachineMigration(gomock.Any(), gomock.Any()).Return(nil)
 		sanityExecute()
 
-		Expect(virtcache.GhostRecordGlobalStore.Exists(vmi.Namespace, vmi.Name)).To(BeTrue())
+		Expect(ghostRecordStore.Exists(vmi.Namespace, vmi.Name)).To(BeTrue())
 	})
 
 	It("should remove ghost record on failed migration cleanup", func() {
@@ -1191,17 +1227,17 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			MigrationUID: "123",
 			Failed:       true,
 			Completed:    true,
-			EndTimestamp: pointer.P(metav1.Now()),
+			EndTimestamp: new(metav1.Now()),
 		}
 		vmi = addActivePods(vmi, podTestUUID, host)
 
-		Expect(virtcache.GhostRecordGlobalStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
+		Expect(ghostRecordStore.Add(vmi.Namespace, vmi.Name, sockFile, vmi.UID)).To(Succeed())
 		createVMI(vmi)
 
 		client.EXPECT().SignalTargetPodCleanup(vmi)
 		sanityExecute()
 
-		Expect(virtcache.GhostRecordGlobalStore.Exists(vmi.Namespace, vmi.Name)).To(BeFalse())
+		Expect(ghostRecordStore.Exists(vmi.Namespace, vmi.Name)).To(BeFalse())
 	})
 
 	It("should remove CreateMigrationTarget annotation on successful migration cleanup", func() {
@@ -1223,7 +1259,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			MigrationUID:             "123",
 			TargetNodeDomainDetected: true,
 			StartTimestamp:           &pastTime,
-			EndTimestamp:             pointer.P(metav1.Now()),
+			EndTimestamp:             new(metav1.Now()),
 			Completed:                true,
 		}
 		vmi = addActivePods(vmi, podTestUUID, host)
@@ -1264,10 +1300,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
 				TargetNode: "node-1",
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:                      "source-node",
-						VirtualMachineInstanceUID: &sourceUID,
-					},
+					Node:                      "source-node",
+					VirtualMachineInstanceUID: &sourceUID,
 				},
 			}
 			Expect(migrationProxyKey(vmi)).To(Equal("source-uid"))
@@ -1281,10 +1315,8 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
 				TargetNode: "node-1",
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node:                      "source-node",
-						VirtualMachineInstanceUID: &sourceUID,
-					},
+					Node:                      "source-node",
+					VirtualMachineInstanceUID: &sourceUID,
 				},
 			}
 			Expect(migrationProxyKey(vmi)).To(Equal("target-uid"))
@@ -1296,9 +1328,7 @@ var _ = Describe("VirtualMachineInstance migration target", func() {
 			vmi.Status.MigrationState = &v1.VirtualMachineInstanceMigrationState{
 				TargetNode: "node-1",
 				SourceState: &v1.VirtualMachineInstanceMigrationSourceState{
-					VirtualMachineInstanceCommonMigrationState: v1.VirtualMachineInstanceCommonMigrationState{
-						Node: "source-node",
-					},
+					Node: "source-node",
 				},
 			}
 			Expect(migrationProxyKey(vmi)).To(Equal("local-uid"))

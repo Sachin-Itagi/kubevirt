@@ -57,17 +57,13 @@ const (
 
 func NewPrometheusService(namespace string) *corev1.Service {
 	return &corev1.Service{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "Service",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      "kubevirt-prometheus-metrics",
-			Labels: map[string]string{
-				virtv1.AppLabel:    "",
-				prometheusLabelKey: prometheusLabelValue,
-			},
+		APIVersion: "v1",
+		Kind:       "Service",
+		Namespace:  namespace,
+		Name:       "kubevirt-prometheus-metrics",
+		Labels: map[string]string{
+			virtv1.AppLabel:    "",
+			prometheusLabelKey: prometheusLabelValue,
 		},
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{
@@ -92,16 +88,12 @@ func NewPrometheusService(namespace string) *corev1.Service {
 
 func NewApiServerService(namespace string) *corev1.Service {
 	return &corev1.Service{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "Service",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      VirtAPIName,
-			Labels: map[string]string{
-				virtv1.AppLabel: VirtAPIName,
-			},
+		APIVersion: "v1",
+		Kind:       "Service",
+		Namespace:  namespace,
+		Name:       VirtAPIName,
+		Labels: map[string]string{
+			virtv1.AppLabel: VirtAPIName,
 		},
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{
@@ -124,16 +116,12 @@ func NewApiServerService(namespace string) *corev1.Service {
 
 func NewExportProxyService(namespace string) *corev1.Service {
 	return &corev1.Service{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "Service",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      VirtExportProxyName,
-			Labels: map[string]string{
-				virtv1.AppLabel: VirtExportProxyName,
-			},
+		APIVersion: "v1",
+		Kind:       "Service",
+		Namespace:  namespace,
+		Name:       VirtExportProxyName,
+		Labels: map[string]string{
+			virtv1.AppLabel: VirtExportProxyName,
 		},
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{
@@ -156,14 +144,12 @@ func NewExportProxyService(namespace string) *corev1.Service {
 
 func newPodTemplateSpec(podName, productName, productVersion, productComponent, image string, pullPolicy corev1.PullPolicy, imagePullSecrets []corev1.LocalObjectReference, podAffinity *corev1.Affinity, envVars []corev1.EnvVar) *corev1.PodTemplateSpec {
 	podTemplateSpec := &corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{
-				virtv1.AppLabel:                          podName,
-				prometheusLabelKey:                       prometheusLabelValue,
-				virtv1.AllowAccessClusterServicesNPLabel: "true",
-			},
-			Name: podName,
+		Labels: map[string]string{
+			virtv1.AppLabel:                          podName,
+			prometheusLabelKey:                       prometheusLabelValue,
+			virtv1.AllowAccessClusterServicesNPLabel: "true",
 		},
+		Name: podName,
 		Spec: corev1.PodSpec{
 			PriorityClassName: "kubevirt-cluster-critical",
 			Affinity:          podAffinity,
@@ -205,10 +191,8 @@ func newPodTemplateSpec(podName, productName, productVersion, productComponent, 
 func attachProfileVolume(spec *corev1.PodSpec) {
 
 	volume := corev1.Volume{
-		Name: "profile-data",
-		VolumeSource: corev1.VolumeSource{
-			EmptyDir: &corev1.EmptyDirVolumeSource{},
-		},
+		Name:     "profile-data",
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
 	}
 	volumeMount := corev1.VolumeMount{
 		Name:      "profile-data",
@@ -230,11 +214,9 @@ func attachCertificateSecret(spec *corev1.PodSpec, secretName string, mountPath 
 func attachCertificateSecretWithOptions(spec *corev1.PodSpec, secretName string, mountPath string, optional bool) {
 	secretVolume := corev1.Volume{
 		Name: secretName,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName: secretName,
-				Optional:   &optional,
-			},
+		Secret: &corev1.SecretVolumeSource{
+			SecretName: secretName,
+			Optional:   &optional,
 		},
 	}
 
@@ -254,20 +236,16 @@ func newBaseDeployment(deploymentName, imageName, namespace, repository, version
 	podTemplateSpec := newPodTemplateSpec(deploymentName, productName, productVersion, productComponent, image, pullPolicy, imagePullSecrets, podAffinity, envVars)
 
 	deployment := &appsv1.Deployment{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apps/v1",
-			Kind:       "Deployment",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      deploymentName,
-			Labels: map[string]string{
-				virtv1.AppLabel:     deploymentName,
-				virtv1.AppNameLabel: deploymentName,
-			},
+		APIVersion: "apps/v1",
+		Kind:       "Deployment",
+		Namespace:  namespace,
+		Name:       deploymentName,
+		Labels: map[string]string{
+			virtv1.AppLabel:     deploymentName,
+			virtv1.AppNameLabel: deploymentName,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: pointer.P(int32(2)),
+			Replicas: new(int32(2)),
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					kubevirtLabelKey: deploymentName,
@@ -335,7 +313,7 @@ func NewApiServerDeployment(config *operatorutil.KubeVirtDeploymentConfig, produ
 	pod := &deployment.Spec.Template.Spec
 	pod.ServiceAccountName = ApiServiceAccountName
 	pod.SecurityContext = &corev1.PodSecurityContext{
-		RunAsNonRoot:   pointer.P(true),
+		RunAsNonRoot:   new(true),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 
@@ -365,15 +343,13 @@ func NewApiServerDeployment(config *operatorutil.KubeVirtDeploymentConfig, produ
 		},
 	}
 	container.ReadinessProbe = &corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{
-				Scheme: corev1.URISchemeHTTPS,
-				Port: intstr.IntOrString{
-					Type:   intstr.Int,
-					IntVal: 8443,
-				},
-				Path: path.Join("/apis/subresources.kubevirt.io", virtv1.SubresourceGroupVersions[0].Version, "healthz"),
+		HTTPGet: &corev1.HTTPGetAction{
+			Scheme: corev1.URISchemeHTTPS,
+			Port: intstr.IntOrString{
+				Type:   intstr.Int,
+				IntVal: 8443,
 			},
+			Path: path.Join("/apis/subresources.kubevirt.io", virtv1.SubresourceGroupVersions[0].Version, "healthz"),
 		},
 		InitialDelaySeconds: 15,
 		PeriodSeconds:       10,
@@ -387,8 +363,8 @@ func NewApiServerDeployment(config *operatorutil.KubeVirtDeploymentConfig, produ
 	}
 
 	container.SecurityContext = &corev1.SecurityContext{
-		AllowPrivilegeEscalation: pointer.P(false),
-		ReadOnlyRootFilesystem:   pointer.P(true),
+		AllowPrivilegeEscalation: new(false),
+		ReadOnlyRootFilesystem:   new(true),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
@@ -421,7 +397,7 @@ func NewControllerDeployment(config *operatorutil.KubeVirtDeploymentConfig, prod
 	pod := &deployment.Spec.Template.Spec
 	pod.ServiceAccountName = ControllerServiceAccountName
 	pod.SecurityContext = &corev1.PodSecurityContext{
-		RunAsNonRoot:   pointer.P(true),
+		RunAsNonRoot:   new(true),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 
@@ -449,29 +425,25 @@ func NewControllerDeployment(config *operatorutil.KubeVirtDeploymentConfig, prod
 	}
 	container.LivenessProbe = &corev1.Probe{
 		FailureThreshold: 8,
-		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{
-				Scheme: corev1.URISchemeHTTPS,
-				Port: intstr.IntOrString{
-					Type:   intstr.Int,
-					IntVal: 8443,
-				},
-				Path: "/healthz",
+		HTTPGet: &corev1.HTTPGetAction{
+			Scheme: corev1.URISchemeHTTPS,
+			Port: intstr.IntOrString{
+				Type:   intstr.Int,
+				IntVal: 8443,
 			},
+			Path: "/healthz",
 		},
 		InitialDelaySeconds: 15,
 		TimeoutSeconds:      10,
 	}
 	container.ReadinessProbe = &corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{
-				Scheme: corev1.URISchemeHTTPS,
-				Port: intstr.IntOrString{
-					Type:   intstr.Int,
-					IntVal: 8443,
-				},
-				Path: "/leader",
+		HTTPGet: &corev1.HTTPGetAction{
+			Scheme: corev1.URISchemeHTTPS,
+			Port: intstr.IntOrString{
+				Type:   intstr.Int,
+				IntVal: 8443,
 			},
+			Path: "/leader",
 		},
 		InitialDelaySeconds: 15,
 		TimeoutSeconds:      10,
@@ -489,8 +461,8 @@ func NewControllerDeployment(config *operatorutil.KubeVirtDeploymentConfig, prod
 	}
 
 	container.SecurityContext = &corev1.SecurityContext{
-		AllowPrivilegeEscalation: pointer.P(false),
-		ReadOnlyRootFilesystem:   pointer.P(true),
+		AllowPrivilegeEscalation: new(false),
+		ReadOnlyRootFilesystem:   new(true),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
@@ -517,19 +489,15 @@ func NewOperatorDeployment(namespace, repository, imagePrefix, version, verbosit
 	}
 
 	deployment := &appsv1.Deployment{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apps/v1",
-			Kind:       "Deployment",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      VirtOperatorName,
-			Labels: map[string]string{
-				virtv1.AppLabel: VirtOperatorName,
-			},
+		APIVersion: "apps/v1",
+		Kind:       "Deployment",
+		Namespace:  namespace,
+		Name:       VirtOperatorName,
+		Labels: map[string]string{
+			virtv1.AppLabel: VirtOperatorName,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: pointer.P(int32(2)),
+			Replicas: new(int32(2)),
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					virtv1.AppLabel: VirtOperatorName,
@@ -583,29 +551,25 @@ func NewOperatorDeployment(namespace, repository, imagePrefix, version, verbosit
 								},
 							},
 							LivenessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									HTTPGet: &corev1.HTTPGetAction{
-										Scheme: corev1.URISchemeHTTPS,
-										Port: intstr.IntOrString{
-											Type:   intstr.Int,
-											IntVal: 8443,
-										},
-										Path: "/metrics",
+								HTTPGet: &corev1.HTTPGetAction{
+									Scheme: corev1.URISchemeHTTPS,
+									Port: intstr.IntOrString{
+										Type:   intstr.Int,
+										IntVal: 8443,
 									},
+									Path: "/metrics",
 								},
 								InitialDelaySeconds: 5,
 								TimeoutSeconds:      10,
 							},
 							ReadinessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									HTTPGet: &corev1.HTTPGetAction{
-										Scheme: corev1.URISchemeHTTPS,
-										Port: intstr.IntOrString{
-											Type:   intstr.Int,
-											IntVal: 8443,
-										},
-										Path: "/metrics",
+								HTTPGet: &corev1.HTTPGetAction{
+									Scheme: corev1.URISchemeHTTPS,
+									Port: intstr.IntOrString{
+										Type:   intstr.Int,
+										IntVal: 8443,
 									},
+									Path: "/metrics",
 								},
 								InitialDelaySeconds: 5,
 								TimeoutSeconds:      10,
@@ -631,8 +595,8 @@ func NewOperatorDeployment(namespace, repository, imagePrefix, version, verbosit
 								},
 							},
 							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: pointer.P(false),
-								ReadOnlyRootFilesystem:   pointer.P(true),
+								AllowPrivilegeEscalation: new(false),
+								ReadOnlyRootFilesystem:   new(true),
 								Capabilities: &corev1.Capabilities{
 									Drop: []corev1.Capability{"ALL"},
 								},
@@ -642,7 +606,7 @@ func NewOperatorDeployment(namespace, repository, imagePrefix, version, verbosit
 						},
 					},
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot:   pointer.P(true),
+						RunAsNonRoot:   new(true),
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 				},
@@ -673,7 +637,7 @@ func NewOperatorDeployment(namespace, repository, imagePrefix, version, verbosit
 }
 
 func NewExportProxyDeployment(config *operatorutil.KubeVirtDeploymentConfig, productName, productVersion, productComponent string) *appsv1.Deployment {
-	podAntiAffinity := newPodAntiAffinity(kubevirtLabelKey, corev1.LabelHostname, metav1.LabelSelectorOpIn, []string{VirtAPIName})
+	podAntiAffinity := newPodAntiAffinity(kubevirtLabelKey, corev1.LabelHostname, metav1.LabelSelectorOpIn, []string{VirtExportProxyName})
 	deploymentName := VirtExportProxyName
 	imageName := fmt.Sprintf("%s%s", config.GetImagePrefix(), deploymentName)
 	env := operatorutil.NewEnvVarMap(config.GetExtraEnv())
@@ -690,7 +654,7 @@ func NewExportProxyDeployment(config *operatorutil.KubeVirtDeploymentConfig, pro
 	pod := &deployment.Spec.Template.Spec
 	pod.ServiceAccountName = ExportProxyServiceAccountName
 	pod.SecurityContext = &corev1.PodSecurityContext{
-		RunAsNonRoot:   pointer.P(true),
+		RunAsNonRoot:   new(true),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 
@@ -719,30 +683,58 @@ func NewExportProxyDeployment(config *operatorutil.KubeVirtDeploymentConfig, pro
 	}
 
 	container.ReadinessProbe = &corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{
-				Scheme: corev1.URISchemeHTTPS,
-				Port: intstr.IntOrString{
-					Type:   intstr.Int,
-					IntVal: 8443,
-				},
-				Path: "/healthz",
+		HTTPGet: &corev1.HTTPGetAction{
+			Scheme: corev1.URISchemeHTTPS,
+			Port: intstr.IntOrString{
+				Type:   intstr.Int,
+				IntVal: 8443,
 			},
+			Path: "/readyz",
 		},
 		InitialDelaySeconds: 15,
 		PeriodSeconds:       10,
 	}
 
+	// Generous liveness under CFS throttle at the 1 CPU limit: readiness is the
+	// load-shedding signal; avoid restarting busy pods mid-transfer.
+	container.LivenessProbe = &corev1.Probe{
+		HTTPGet: &corev1.HTTPGetAction{
+			Scheme: corev1.URISchemeHTTPS,
+			Port: intstr.IntOrString{
+				Type:   intstr.Int,
+				IntVal: 8443,
+			},
+			Path: "/healthz",
+		},
+		InitialDelaySeconds: 15,
+		PeriodSeconds:       10,
+		TimeoutSeconds:      5,
+		FailureThreshold:    6,
+	}
+
+	// Allow in-flight exports to finish on scale-down / rolling update.
+	const exportProxyTerminationGracePeriodSeconds int64 = 600
+	pod.TerminationGracePeriodSeconds = pointer.P(exportProxyTerminationGracePeriodSeconds)
+
+	// Burstable on purpose: keep CPU requests low so worker nodes retain
+	// allocatable headroom for dedicated-CPU VMs (HPA still scales on
+	// utilization vs request and soft admission near ~70% of the limit).
+	// Memory is not used as an HPA or soft-admission signal (RSS lags load
+	// after bursts).
 	container.Resources = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("5m"),
-			corev1.ResourceMemory: resource.MustParse("150Mi"),
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("256Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("1"),
+			corev1.ResourceMemory: resource.MustParse("512Mi"),
 		},
 	}
 
 	container.SecurityContext = &corev1.SecurityContext{
-		AllowPrivilegeEscalation: pointer.P(false),
-		ReadOnlyRootFilesystem:   pointer.P(true),
+		AllowPrivilegeEscalation: new(false),
+		ReadOnlyRootFilesystem:   new(true),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
@@ -814,7 +806,7 @@ func NewSynchronizationControllerDeployment(config *operatorutil.KubeVirtDeploym
 	pod := &deployment.Spec.Template.Spec
 	pod.ServiceAccountName = SynchronizationControllerServiceAccountName
 	pod.SecurityContext = &corev1.PodSecurityContext{
-		RunAsNonRoot:   pointer.P(true),
+		RunAsNonRoot:   new(true),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 
@@ -844,15 +836,13 @@ func NewSynchronizationControllerDeployment(config *operatorutil.KubeVirtDeploym
 	}
 
 	container.ReadinessProbe = &corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{
-				Scheme: corev1.URISchemeHTTPS,
-				Port: intstr.IntOrString{
-					Type:   intstr.Int,
-					IntVal: 8443,
-				},
-				Path: "/healthz",
+		HTTPGet: &corev1.HTTPGetAction{
+			Scheme: corev1.URISchemeHTTPS,
+			Port: intstr.IntOrString{
+				Type:   intstr.Int,
+				IntVal: 8443,
 			},
+			Path: "/healthz",
 		},
 		InitialDelaySeconds: 15,
 		PeriodSeconds:       10,
@@ -866,8 +856,8 @@ func NewSynchronizationControllerDeployment(config *operatorutil.KubeVirtDeploym
 	}
 
 	container.SecurityContext = &corev1.SecurityContext{
-		AllowPrivilegeEscalation: pointer.P(false),
-		ReadOnlyRootFilesystem:   pointer.P(true),
+		AllowPrivilegeEscalation: new(false),
+		ReadOnlyRootFilesystem:   new(true),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
@@ -903,25 +893,32 @@ func AddVersionSeparatorPrefix(version string) string {
 
 func NewPodDisruptionBudgetForDeployment(deployment *appsv1.Deployment) *policyv1.PodDisruptionBudget {
 	pdbName := deployment.Name + "-pdb"
-	minAvailable := intstr.FromInt(1)
+	minAvailable := intstr.FromInt32(1)
 	if deployment.Spec.Replicas != nil {
-		minAvailable = intstr.FromInt(int(*deployment.Spec.Replicas - 1))
+		minAvailable = intstr.FromInt32(*deployment.Spec.Replicas - 1)
 	}
-	selector := deployment.Spec.Selector.DeepCopy()
-	podDisruptionBudget := &policyv1.PodDisruptionBudget{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: deployment.Namespace,
-			Name:      pdbName,
-			Labels: map[string]string{
-				virtv1.AppLabel: pdbName,
-			},
+	return newPodDisruptionBudget(deployment.Namespace, pdbName, minAvailable, deployment.Spec.Selector)
+}
+
+// NewExportProxyPodDisruptionBudget returns a PDB for virt-exportproxy with a fixed
+// minAvailable of 1 so voluntary disruptions cannot take down every proxy pod during
+// cluster maintenance, independent of HPA-managed replica count.
+func NewExportProxyPodDisruptionBudget(deployment *appsv1.Deployment) *policyv1.PodDisruptionBudget {
+	return newPodDisruptionBudget(deployment.Namespace, deployment.Name+"-pdb", intstr.FromInt32(1), deployment.Spec.Selector)
+}
+
+func newPodDisruptionBudget(namespace, name string, minAvailable intstr.IntOrString, selector *metav1.LabelSelector) *policyv1.PodDisruptionBudget {
+	return &policyv1.PodDisruptionBudget{
+		Namespace: namespace,
+		Name:      name,
+		Labels: map[string]string{
+			virtv1.AppLabel: name,
 		},
 		Spec: policyv1.PodDisruptionBudgetSpec{
 			MinAvailable: &minAvailable,
-			Selector:     selector,
+			Selector:     selector.DeepCopy(),
 		},
 	}
-	return podDisruptionBudget
 }
 
 func generateVirtOperatorEnvVars(runbookURLTemplate, virtApiImageEnv, virtControllerImageEnv, virtHandlerImageEnv, virtLauncherImageEnv, virtExportProxyImageEnv,

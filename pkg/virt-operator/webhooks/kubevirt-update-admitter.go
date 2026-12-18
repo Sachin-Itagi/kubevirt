@@ -44,7 +44,6 @@ import (
 
 	v1 "kubevirt.io/api/core/v1"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
 	webhookutils "kubevirt.io/kubevirt/pkg/util/webhooks"
 	validating_webhooks "kubevirt.io/kubevirt/pkg/util/webhooks/validating-webhooks"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/apply"
@@ -337,9 +336,7 @@ func validateWorkloadPlacement(ctx context.Context, namespace string, placementC
 	)
 
 	mockDaemonSet := &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: dsName,
-		},
+		Name: dsName,
 		Spec: appsv1.DaemonSetSpec{
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
@@ -391,11 +388,9 @@ func validateInfraPlacement(ctx context.Context, namespace string, placementConf
 	)
 
 	mockDeployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: deploymentName,
-		},
+		Name: deploymentName,
 		Spec: appsv1.DeploymentSpec{
-			Replicas: pointer.P(int32(1)),
+			Replicas: new(int32(1)),
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					mockLabel: "",

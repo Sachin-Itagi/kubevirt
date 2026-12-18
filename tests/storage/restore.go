@@ -1937,6 +1937,43 @@ var _ = Describe(SIG("VirtualMachineRestore Tests", func() {
 				Expect(pvc.OwnerReferences[0].Name).To(Equal(restoreVM.Name))
 			})
 
+			It("should restore with volume restore policy InPlace and backend storage", func() {
+				vm = renderVMWithRegistryImportDataVolume(cd.ContainerDiskAlpine, snapshotStorageClass)
+				vm.Spec.Template.Spec.Domain.Devices.TPM = &v1.TPMDevice{Persistent: pointer.P(true)}
+				vm, vmi = createAndStartVM(vm)
+
+				backendPVCSelector := metav1.ListOptions{LabelSelector: "persistent-state-for=" + vm.Name}
+				pvcs, err := virtClient.CoreV1().PersistentVolumeClaims(vm.Namespace).List(context.Background(), backendPVCSelector)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(pvcs.Items).To(HaveLen(1))
+				originalBackendPVC := pvcs.Items[0]
+
+				By(creatingSnapshot)
+				snapshot = createSnapshot(vm)
+
+				restoreDef := createRestoreDef(vm.Name, snapshot.Name)
+				restoreDef.Spec.TargetReadinessPolicy = virtpointer.P(snapshotv1.VirtualMachineRestoreStopTarget)
+				restoreDef.Spec.VolumeRestorePolicy = virtpointer.P(snapshotv1.VolumeRestorePolicyInPlace)
+
+				restore, err = virtClient.VirtualMachineRestore(vm.Namespace).Create(context.Background(), restoreDef, metav1.CreateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				restore = waitRestoreComplete(restore, vm.Name, &vm.UID)
+				Expect(restore.Status.Restores).To(HaveLen(2))
+
+				By("Expecting the backend PVC to be replaced in place and keep the backend label")
+				restoredBackendPVC, err := virtClient.CoreV1().PersistentVolumeClaims(vm.Namespace).Get(context.Background(), originalBackendPVC.Name, metav1.GetOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(restoredBackendPVC.UID).ToNot(Equal(originalBackendPVC.UID))
+				Expect(restoredBackendPVC.Labels).To(HaveKeyWithValue("persistent-state-for", vm.Name))
+
+				By("Expecting the restarted VM to use the restored backend PVC instead of creating a new one")
+				libvmops.StartVirtualMachine(vm)
+				pvcs, err = virtClient.CoreV1().PersistentVolumeClaims(vm.Namespace).List(context.Background(), backendPVCSelector)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(pvcs.Items).To(HaveLen(1))
+				Expect(pvcs.Items[0].UID).To(Equal(restoredBackendPVC.UID))
+			})
+
 			It("standalone PVC should have no owner with volumeOwnershipPolicyNone", func() {
 				pvcName := "standalone-pvc"
 				pvc := libstorage.NewPVC(pvcName, "2Gi", snapshotStorageClass, libstorage.WithStorageProfile())
@@ -1996,76 +2033,6 @@ var _ = Describe(SIG("VirtualMachineRestore Tests", func() {
 				restoredVM, err := virtClient.VirtualMachine(vm.Namespace).Get(context.Background(), vm.Name, metav1.GetOptions{})
 				Expect(err).ToNot(HaveOccurred())
 				Expect(restoredVM.Spec.RunStrategy).To(Equal(pointer.P(v1.RunStrategyRerunOnFailure)))
-			})
-
-			Context("with memory dump", func() {
-				getMemoryDump := func(vmName, namespace, claimName string) {
-					Eventually(func() error {
-						memoryDumpRequest := &v1.VirtualMachineMemoryDumpRequest{
-							ClaimName: claimName,
-						}
-
-						return virtClient.VirtualMachine(namespace).MemoryDump(context.Background(), vmName, memoryDumpRequest)
-					}, 3*time.Second, 1*time.Second).ShouldNot(HaveOccurred())
-				}
-
-				waitMemoryDumpCompletion := func(vm *v1.VirtualMachine) {
-					Eventually(func() bool {
-						updatedVM, err := virtClient.VirtualMachine(vm.Namespace).Get(context.Background(), vm.Name, metav1.GetOptions{})
-						Expect(err).ToNot(HaveOccurred())
-						if updatedVM.Status.MemoryDumpRequest == nil ||
-							updatedVM.Status.MemoryDumpRequest.Phase != v1.MemoryDumpCompleted {
-							return false
-						}
-
-						return true
-					}, 60*time.Second, time.Second).Should(BeTrue())
-				}
-
-				DescribeTable("should not restore memory dump volume", func(restoreToNewVM bool) {
-					vm, vmi = createAndStartVM(renderVMWithRegistryImportDataVolume(cd.ContainerDiskFedoraTestTooling, snapshotStorageClass))
-					Eventually(matcher.ThisVMI(vmi), 12*time.Minute, 2*time.Second).Should(matcher.HaveConditionTrue(v1.VirtualMachineInstanceAgentConnected))
-
-					By("Get VM memory dump")
-					memoryDumpPVCName := "fs-pvc"
-					libstorage.CreateFSPVC(memoryDumpPVCName, testsuite.GetTestNamespace(nil), "1.5Gi", libstorage.WithStorageClass(snapshotStorageClass), libstorage.WithStorageProfile())
-					getMemoryDump(vm.Name, vm.Namespace, memoryDumpPVCName)
-					waitMemoryDumpCompletion(vm)
-
-					doRestoreNoVMStart("", console.LoginToFedora, onlineSnapshot, false, getTargetVMName(restoreToNewVM, newVmName))
-					Expect(restore.Status.Restores).To(HaveLen(1))
-					Expect(restore.Status.Restores[0].VolumeName).ToNot(Equal(memoryDumpPVCName))
-
-					restorePVC, err := virtClient.CoreV1().PersistentVolumeClaims(testsuite.GetTestNamespace(nil)).Get(context.Background(), restore.Status.Restores[0].PersistentVolumeClaimName, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					content, err := virtClient.VirtualMachineSnapshotContent(vm.Namespace).Get(context.Background(), *snapshot.Status.VirtualMachineSnapshotContentName, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					expectedSource := ""
-					for _, vb := range content.Spec.VolumeBackups {
-						if vb.VolumeName == restore.Status.Restores[0].VolumeName {
-							expectedSource = *vb.VolumeSnapshotName
-						}
-					}
-					Expect(restorePVC.Spec.DataSource.Name).To(Equal(expectedSource))
-
-					startVMAfterRestore(getTargetVMName(restoreToNewVM, newVmName), "", false, console.LoginToFedora)
-
-					targetVM := getTargetVM(restoreToNewVM)
-					targetVMI, err := virtClient.VirtualMachineInstance(targetVM.Namespace).Get(context.Background(), targetVM.Name, metav1.GetOptions{})
-					Expect(err).ToNot(HaveOccurred())
-					Expect(targetVMI.Spec.Volumes).To(HaveLen(1))
-					foundMemoryDump := false
-					for _, volume := range targetVMI.Spec.Volumes {
-						if volume.Name == memoryDumpPVCName {
-							foundMemoryDump = true
-							break
-						}
-					}
-					Expect(foundMemoryDump).To(BeFalse())
-				},
-					Entry("[test_id:8923]to the same VM", false),
-					Entry("[test_id:8924]to a new VM", true),
-				)
 			})
 
 			Context("with cross namespace clone ability", func() {

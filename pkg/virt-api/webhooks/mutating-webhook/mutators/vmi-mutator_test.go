@@ -41,7 +41,6 @@ import (
 
 	"kubevirt.io/kubevirt/pkg/apimachinery/patch"
 	"kubevirt.io/kubevirt/pkg/libvmi"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	"kubevirt.io/kubevirt/pkg/virt-api/webhooks"
 	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
@@ -156,9 +155,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 	BeforeEach(func() {
 		vmi = &v1.VirtualMachineInstance{
-			ObjectMeta: k8smetav1.ObjectMeta{
-				Labels: map[string]string{"test": "test"},
-			},
+			Labels: map[string]string{"test": "test"},
 			Spec: v1.VirtualMachineInstanceSpec{
 				Domain: v1.DomainSpec{
 					Resources: v1.ResourceRequirements{},
@@ -178,9 +175,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		BeforeEach(func() {
 			selector := k8smetav1.LabelSelector{MatchLabels: map[string]string{"test": "test"}}
 			preset = &v1.VirtualMachineInstancePreset{
-				ObjectMeta: k8smetav1.ObjectMeta{
-					Name: "test-preset",
-				},
+				Name: "test-preset",
 				Spec: v1.VirtualMachineInstancePresetSpec{
 					Domain: &v1.DomainSpec{
 						CPU: &v1.CPU{Cores: 4},
@@ -273,21 +268,17 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image: "test@sha256:9c2b78e11c25b3fd0b24b0ed684a112052dff03eee4ca4bdcc4f3168f9a14396",
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image: "test@sha256:9c2b78e11c25b3fd0b24b0ed684a112052dff03eee4ca4bdcc4f3168f9a14396",
 					},
 				},
 			},
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test@sha256:9c2b78e11c25b3fd0b24b0ed684a112052dff03eee4ca4bdcc4f3168f9a14396",
-							ImagePullPolicy: k8sv1.PullIfNotPresent,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test@sha256:9c2b78e11c25b3fd0b24b0ed684a112052dff03eee4ca4bdcc4f3168f9a14396",
+						ImagePullPolicy: k8sv1.PullIfNotPresent,
 					},
 				},
 			},
@@ -297,21 +288,17 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image: "test:latest",
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image: "test:latest",
 					},
 				},
 			},
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test:latest",
-							ImagePullPolicy: k8sv1.PullAlways,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test:latest",
+						ImagePullPolicy: k8sv1.PullAlways,
 					},
 				},
 			},
@@ -320,21 +307,17 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image: "test",
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image: "test",
 					},
 				},
 			},
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test",
-							ImagePullPolicy: k8sv1.PullAlways,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test",
+						ImagePullPolicy: k8sv1.PullAlways,
 					},
 				},
 			},
@@ -343,21 +326,17 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image: "test:notlatest",
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image: "test:notlatest",
 					},
 				},
 			},
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test:notlatest",
-							ImagePullPolicy: k8sv1.PullIfNotPresent,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test:notlatest",
+						ImagePullPolicy: k8sv1.PullIfNotPresent,
 					},
 				},
 			},
@@ -366,91 +345,71 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image: "test:notlatest",
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image: "test:notlatest",
 					},
 				},
 				{
 					Name: "b",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image: "test:latest",
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image: "test:latest",
 					},
 				},
 				{
 					Name: "c",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test:latest",
-							ImagePullPolicy: k8sv1.PullNever,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test:latest",
+						ImagePullPolicy: k8sv1.PullNever,
 					},
 				},
 				{
 					Name: "d",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test",
-							ImagePullPolicy: k8sv1.PullIfNotPresent,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test",
+						ImagePullPolicy: k8sv1.PullIfNotPresent,
 					},
 				},
 				{
 					Name: "e",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image: "test:notlatest",
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image: "test:notlatest",
 					},
 				},
 			},
 			[]v1.Volume{
 				{
 					Name: "a",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test:notlatest",
-							ImagePullPolicy: k8sv1.PullIfNotPresent,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test:notlatest",
+						ImagePullPolicy: k8sv1.PullIfNotPresent,
 					},
 				},
 				{
 					Name: "b",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test:latest",
-							ImagePullPolicy: k8sv1.PullAlways,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test:latest",
+						ImagePullPolicy: k8sv1.PullAlways,
 					},
 				},
 				{
 					Name: "c",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test:latest",
-							ImagePullPolicy: k8sv1.PullNever,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test:latest",
+						ImagePullPolicy: k8sv1.PullNever,
 					},
 				},
 				{
 					Name: "d",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test",
-							ImagePullPolicy: k8sv1.PullIfNotPresent,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test",
+						ImagePullPolicy: k8sv1.PullIfNotPresent,
 					},
 				},
 				{
 					Name: "e",
-					VolumeSource: v1.VolumeSource{
-						ContainerDisk: &v1.ContainerDiskSource{
-							Image:           "test:notlatest",
-							ImagePullPolicy: k8sv1.PullIfNotPresent,
-						},
+					ContainerDisk: &v1.ContainerDiskSource{
+						Image:           "test:notlatest",
+						ImagePullPolicy: k8sv1.PullIfNotPresent,
 					},
 				},
 			},
@@ -482,7 +441,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 				Configuration: v1.KubeVirtConfiguration{
 					NetworkConfiguration: &v1.NetworkConfiguration{
 						NetworkInterface:               string(v1.DeprecatedSlirpInterface),
-						DeprecatedPermitSlirpInterface: pointer.P(true),
+						DeprecatedPermitSlirpInterface: new(true),
 					},
 				},
 			},
@@ -579,9 +538,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		func(featureGate string, annotations map[string]string, isolateEmulatorThread bool) {
 			if featureGate != "" || annotations != nil {
 				testutils.UpdateFakeKubeVirtClusterConfig(kvStore, &v1.KubeVirt{
-					ObjectMeta: k8smetav1.ObjectMeta{
-						Annotations: annotations,
-					},
+					Annotations: annotations,
 					Spec: v1.KubeVirtSpec{
 						Configuration: v1.KubeVirtConfiguration{
 							DeveloperConfiguration: &v1.DeveloperConfiguration{
@@ -604,9 +561,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 	It("should not copy the EmulatorThreadCompleteToEvenParity annotation when no KubeVirt CR is available", func() {
 		testutils.UpdateFakeKubeVirtClusterConfig(kvStore, &v1.KubeVirt{
-			ObjectMeta: k8smetav1.ObjectMeta{
-				Annotations: map[string]string{v1.EmulatorThreadCompleteToEvenParity: ""},
-			},
+			Annotations: map[string]string{v1.EmulatorThreadCompleteToEvenParity: ""},
 			Spec: v1.KubeVirtSpec{
 				Configuration: v1.KubeVirtConfiguration{
 					DeveloperConfiguration: &v1.DeveloperConfiguration{
@@ -628,9 +583,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 	It("should copy the EmulatorThreadCompleteToEvenParity annotation to the VMI", func() {
 		testutils.UpdateFakeKubeVirtClusterConfig(kvStore, &v1.KubeVirt{
-			ObjectMeta: k8smetav1.ObjectMeta{
-				Annotations: map[string]string{v1.EmulatorThreadCompleteToEvenParity: ""},
-			},
+			Annotations: map[string]string{v1.EmulatorThreadCompleteToEvenParity: ""},
 			Spec: v1.KubeVirtSpec{
 				Configuration: v1.KubeVirtConfiguration{
 					DeveloperConfiguration: &v1.DeveloperConfiguration{
@@ -655,7 +608,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 					ConfidentialCompute: &v1.ConfidentialComputeConfiguration{
 						TDX: &v1.TDXConfiguration{
 							Attestation: &v1.TDXAttestationConfiguration{
-								QgsSocketPath: pointer.P(expectedQGSSocketPath),
+								QgsSocketPath: new(expectedQGSSocketPath),
 							},
 						},
 					},
@@ -764,7 +717,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				SyNICTimer: &v1.SyNICTimer{
-					FeatureState: v1.FeatureState{Enabled: pointer.P(true)},
+					Enabled: new(true),
 				},
 			},
 		}
@@ -804,13 +757,13 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				Relaxed: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				Runtime: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				Reset: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -819,13 +772,13 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 		hyperv := v1.FeatureHyperv{
 			Relaxed: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 			Runtime: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 			Reset: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 		}
 
@@ -843,10 +796,10 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				Relaxed: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 				SyNICTimer: &v1.SyNICTimer{
-					FeatureState: v1.FeatureState{Enabled: pointer.P(true)},
+					Enabled: new(true),
 				},
 			},
 		}
@@ -855,16 +808,16 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 		hyperv := v1.FeatureHyperv{
 			Relaxed: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 			VPIndex: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 			SyNIC: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 			SyNICTimer: &v1.SyNICTimer{
-				FeatureState: v1.FeatureState{Enabled: pointer.P(true)},
+				Enabled: new(true),
 			},
 		}
 
@@ -882,14 +835,14 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		vmi.Spec.Domain.Features = &v1.Features{
 			Hyperv: &v1.FeatureHyperv{
 				VPIndex: &v1.FeatureState{
-					Enabled: pointer.P(false),
+					Enabled: new(false),
 				},
 				// should enable SyNIC
 				SyNICTimer: &v1.SyNICTimer{
-					FeatureState: v1.FeatureState{Enabled: pointer.P(true)},
+					Enabled: new(true),
 				},
 				EVMCS: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			},
 		}
@@ -901,19 +854,19 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 		hyperv := v1.FeatureHyperv{
 			VPIndex: &v1.FeatureState{
-				Enabled: pointer.P(false),
+				Enabled: new(false),
 			},
 			SyNIC: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 			SyNICTimer: &v1.SyNICTimer{
-				FeatureState: v1.FeatureState{Enabled: pointer.P(true)},
+				Enabled: new(true),
 			},
 			EVMCS: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 			VAPIC: &v1.FeatureState{
-				Enabled: pointer.P(true),
+				Enabled: new(true),
 			},
 		}
 
@@ -960,10 +913,8 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 	DescribeTable("should convert disk bus to virtio or scsi on ARM64", func(given v1.Disk, diskType string, expectedBus v1.DiskBus) {
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "a",
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: &v1.ContainerDiskSource{
-					Image: "test:latest",
-				},
+			ContainerDisk: &v1.ContainerDiskSource{
+				Image: "test:latest",
 			},
 		})
 		vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, given)
@@ -992,47 +943,35 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		Entry("Disk device with virtio bus",
 			v1.Disk{
 				Name: "a",
-				DiskDevice: v1.DiskDevice{
-					Disk: &v1.DiskTarget{
-						Bus: "scsi",
-					},
+				Disk: &v1.DiskTarget{
+					Bus: "scsi",
 				},
 			}, "Disk", v1.DiskBusSCSI),
 
 		Entry("CDRom device",
 			v1.Disk{
-				Name: "a",
-				DiskDevice: v1.DiskDevice{
-					CDRom: &v1.CDRomTarget{},
-				},
+				Name:  "a",
+				CDRom: &v1.CDRomTarget{},
 			}, "CDRom", v1.DiskBusVirtio),
 
 		Entry("LUN device",
 			v1.Disk{
 				Name: "a",
-				DiskDevice: v1.DiskDevice{
-					LUN: &v1.LunTarget{},
-				},
+				LUN:  &v1.LunTarget{},
 			}, "LUN", v1.DiskBusVirtio),
 	)
 
 	DescribeTable("should default LUN bus to SCSI when reservation is enabled", func(arch string) {
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "a",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-						ClaimName: "testclaim",
-					},
-				},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "testclaim",
 			},
 		})
 		vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks, v1.Disk{
 			Name: "a",
-			DiskDevice: v1.DiskDevice{
-				LUN: &v1.LunTarget{
-					Reservation: true,
-				},
+			LUN: &v1.LunTarget{
+				Reservation: true,
 			},
 		})
 		_, vmiSpec, _ := getMetaSpecStatusFromAdmitWithArch(arch)
@@ -1069,13 +1008,13 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		Entry("if hyperV doesn't contain EVMCS", api.NewMinimalVMI("testvmi"),
 			&v1.FeatureHyperv{
 				Relaxed: &v1.FeatureState{
-					Enabled: pointer.P(true),
+					Enabled: new(true),
 				},
 			}, nil),
 
 		Entry("if EVMCS is explicitly false ", api.NewMinimalVMI("testvmi"),
 			&v1.FeatureHyperv{
-				EVMCS: &v1.FeatureState{Enabled: pointer.P(false)},
+				EVMCS: &v1.FeatureState{Enabled: new(false)},
 			},
 			nil,
 		),
@@ -1089,7 +1028,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 		Entry("if EVMCS is explicitly true ", api.NewMinimalVMI("testvmi"),
 			&v1.FeatureHyperv{
-				EVMCS: &v1.FeatureState{Enabled: pointer.P(true)},
+				EVMCS: &v1.FeatureState{Enabled: new(true)},
 			}, &v1.CPU{
 				Features: cpuFeatures,
 			}),
@@ -1394,7 +1333,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 			It("to set MaxSockets to number of sockets when MaxCpuSockets is lower", func() {
 				kvCR := testutils.GetFakeKubeVirtClusterConfig(kvStore)
 				kvCR.Spec.Configuration.LiveUpdateConfiguration = &v1.LiveUpdateConfiguration{
-					MaxCpuSockets: pointer.P(uint32(2)),
+					MaxCpuSockets: new(uint32(2)),
 				}
 				testutils.UpdateFakeKubeVirtClusterConfig(kvStore, kvCR)
 
@@ -1483,7 +1422,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 
 			DescribeTable("should leave MaxGuest empty when memory hotplug is incompatible", func(vmiSetup func(*v1.VirtualMachineInstanceSpec)) {
 				vmi = api.NewMinimalVMI("testvm")
-				vmi.Spec.Domain.Memory = &v1.Memory{Guest: pointer.P(resource.MustParse("128Mi"))}
+				vmi.Spec.Domain.Memory = &v1.Memory{Guest: new(resource.MustParse("128Mi"))}
 				vmiSetup(&vmi.Spec)
 
 				_, vmiSpec, _ := getMetaSpecStatusFromAdmitWithArch(arch)
@@ -1523,7 +1462,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 					vmiSpec.Domain.Memory.Guest = &unAlignedMemory
 				}),
 				Entry("guest memory is less than 1Gi", func(vmiSpec *v1.VirtualMachineInstanceSpec) {
-					vmiSpec.Domain.Memory.Guest = pointer.P(resource.MustParse("512Mi"))
+					vmiSpec.Domain.Memory.Guest = new(resource.MustParse("512Mi"))
 				}),
 			)
 		},
@@ -1533,7 +1472,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		DescribeTable("should leave MaxSockets unset on unsupported arch", func(arch string) {
 			kvCR := testutils.GetFakeKubeVirtClusterConfig(kvStore)
 			kvCR.Spec.Configuration.LiveUpdateConfiguration = &v1.LiveUpdateConfiguration{
-				MaxCpuSockets: pointer.P(uint32(10)),
+				MaxCpuSockets: new(uint32(10)),
 			}
 			testutils.UpdateFakeKubeVirtClusterConfig(kvStore, kvCR)
 			_, spec, _ := getMetaSpecStatusFromAdmitWithArch(arch)
@@ -1545,7 +1484,7 @@ var _ = Describe("VirtualMachineInstance Mutator", func() {
 		DescribeTable("should leave MaxGuest unset on unsupported arch", func(arch string) {
 			kvCR := testutils.GetFakeKubeVirtClusterConfig(kvStore)
 			kvCR.Spec.Configuration.LiveUpdateConfiguration = &v1.LiveUpdateConfiguration{
-				MaxGuest: pointer.P(resource.MustParse("512Mi")),
+				MaxGuest: new(resource.MustParse("512Mi")),
 			}
 			testutils.UpdateFakeKubeVirtClusterConfig(kvStore, kvCR)
 			_, spec, _ := getMetaSpecStatusFromAdmitWithArch(arch)

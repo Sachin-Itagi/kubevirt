@@ -28,7 +28,6 @@ import (
 	v1 "kubevirt.io/api/core/v1"
 
 	"kubevirt.io/kubevirt/pkg/libvmi"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/vmitrait"
 )
 
@@ -79,7 +78,7 @@ var _ = Describe("VMI traits", func() {
 		Entry("AddedOverhead has a value",
 			&v1.VirtualMachineInstance{Spec: v1.VirtualMachineInstanceSpec{Domain: v1.DomainSpec{
 				Memory: &v1.Memory{ReservedOverhead: &v1.ReservedOverhead{
-					AddedOverhead: pointer.P(resource.MustParse("1Gi")),
+					AddedOverhead: new(resource.MustParse("1Gi")),
 				}},
 			}}},
 			true,
@@ -106,7 +105,7 @@ var _ = Describe("VMI traits", func() {
 		Entry("MemLock is not Required",
 			&v1.VirtualMachineInstance{Spec: v1.VirtualMachineInstanceSpec{Domain: v1.DomainSpec{
 				Memory: &v1.Memory{ReservedOverhead: &v1.ReservedOverhead{
-					MemLock: pointer.P(v1.MemLockRequirement(v1.MemLockNotRequired)),
+					MemLock: new(v1.MemLockRequirement(v1.MemLockNotRequired)),
 				}},
 			}}},
 			false,
@@ -114,7 +113,7 @@ var _ = Describe("VMI traits", func() {
 		Entry("MemLock is Required",
 			&v1.VirtualMachineInstance{Spec: v1.VirtualMachineInstanceSpec{Domain: v1.DomainSpec{
 				Memory: &v1.Memory{ReservedOverhead: &v1.ReservedOverhead{
-					MemLock: pointer.P(v1.MemLockRequirement(v1.MemLockRequired)),
+					MemLock: new(v1.MemLockRequirement(v1.MemLockRequired)),
 				}},
 			}}},
 			true,
@@ -133,8 +132,8 @@ var _ = Describe("VMI traits", func() {
 			),
 			Entry("with an SRIOV interface",
 				libvmi.New(
-					libvmi.WithInterface(libvmi.InterfaceDeviceWithSRIOVBinding("sriov1")), //nolint:staticcheck
-					libvmi.WithNetwork(&v1.Network{Name: "sriov1", NetworkSource: v1.NetworkSource{Multus: &v1.MultusNetwork{NetworkName: "sriov-net"}}}),
+					libvmi.WithInterface(libvmi.NewInterface("sriov1", libvmi.WithSRIOVBinding())),
+					libvmi.WithNetwork(&v1.Network{Name: "sriov1", Multus: &v1.MultusNetwork{NetworkName: "sriov-net"}}),
 				),
 			),
 		)
@@ -142,5 +141,33 @@ var _ = Describe("VMI traits", func() {
 		It("should return false when no VFIO devices are present", func() {
 			Expect(vmitrait.HasVFIO(libvmi.New())).To(BeFalse())
 		})
+	})
+
+	Context("HasDirectKernelBoot", func() {
+		DescribeTable("should report", func(vmi *v1.VirtualMachineInstance, expected bool) {
+			Expect(vmitrait.HasDirectKernelBoot(vmi)).To(Equal(expected))
+		},
+			Entry("true when the kernel-boot container supplies a kernel",
+				libvmi.New(libvmi.WithKernelBoot("kernel-image", "/boot/vmlinuz", "/boot/initrd", "")),
+				true,
+			),
+			Entry("true when the kernel-boot container supplies a kernel but no initrd",
+				libvmi.New(libvmi.WithKernelBoot("kernel-image", "/boot/vmlinuz", "", "")),
+				true,
+			),
+			Entry("false when the kernel-boot container supplies only an initrd",
+				libvmi.New(libvmi.WithKernelBoot("kernel-image", "", "/boot/initrd", "")),
+				false,
+			),
+			Entry("false when the kernel-boot container has no artifact paths",
+				libvmi.New(libvmi.WithKernelBootContainer("kernel-image")),
+				false,
+			),
+			Entry("false when the VMI has no kernel boot",
+				libvmi.New(),
+				false,
+			),
+			Entry("false when the VMI is nil", nil, false),
+		)
 	})
 })

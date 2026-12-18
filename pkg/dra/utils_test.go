@@ -29,8 +29,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	resourcev1 "k8s.io/api/resource/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	v1 "kubevirt.io/api/core/v1"
 
@@ -82,7 +80,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		attributes map[resourcev1.QualifiedName]resourcev1.DeviceAttribute,
 	) *metadata.DeviceMetadata {
 		return &metadata.DeviceMetadata{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Name: name,
 			Requests: []metadata.DeviceMetadataRequest{{
 				Name: requestName,
 				Devices: []metadata.Device{{
@@ -103,7 +101,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		value string,
 	) *metadata.DeviceMetadata {
 		return metadataWithAttributes(name, requestName, map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
-			attribute: {StringValue: ptr.To(value)},
+			attribute: {StringValue: new(value)},
 		})
 	}
 
@@ -115,7 +113,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		value string,
 	) *metadata.DeviceMetadata {
 		md := metadataWithStringAttribute(name, requestName, attribute, value)
-		md.PodClaimName = ptr.To(podClaimName)
+		md.PodClaimName = new(podClaimName)
 		return md
 	}
 
@@ -123,7 +121,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should resolve metadata for pre-existing claims (ResourceClaimName)", func() {
 			pciAddr := "0000:02:00.0"
 			createMetadataFile("my-gpu-claim", "gpu-request", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "my-gpu-claim"},
+				Name: "my-gpu-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "gpu-request",
 					Devices: []metadata.Device{{
@@ -139,7 +137,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "vmi-claim-ref",
-				ResourceClaimName: ptr.To("my-gpu-claim"),
+				ResourceClaimName: new("my-gpu-claim"),
 			}}
 
 			addr, err := GetPCIAddressForClaim(tempDir, resourceClaims, "vmi-claim-ref", "gpu-request")
@@ -150,8 +148,8 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should resolve metadata for template-generated claims (ResourceClaimTemplateName)", func() {
 			mdevUUID := "123e4567-e89b-12d3-a456-426614174000"
 			createTemplateMetadataFile("vmi-template-ref", "vgpu-request", &metadata.DeviceMetadata{
-				ObjectMeta:   metav1.ObjectMeta{Name: "generated-claim-abc123"},
-				PodClaimName: ptr.To("vmi-template-ref"),
+				Name:         "generated-claim-abc123",
+				PodClaimName: new("vmi-template-ref"),
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "vgpu-request",
 					Devices: []metadata.Device{{
@@ -167,7 +165,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:                      "vmi-template-ref",
-				ResourceClaimTemplateName: ptr.To("my-template"),
+				ResourceClaimTemplateName: new("my-template"),
 			}}
 
 			uuid, err := GetMDevUUIDForClaim(tempDir, resourceClaims, "vmi-template-ref", "vgpu-request")
@@ -178,7 +176,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should return error when no metadata files exist", func() {
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "missing-claim",
-				ResourceClaimName: ptr.To("nonexistent"),
+				ResourceClaimName: new("nonexistent"),
 			}}
 
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "missing-claim", "req1")
@@ -191,7 +189,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should return the PCI address when present", func() {
 			pciAddr := pciAddr0300
 			createMetadataFile("pci-claim", "req1", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "pci-claim"},
+				Name: "pci-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -204,7 +202,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("pci-claim"),
+				ResourceClaimName: new("pci-claim"),
 			}}
 
 			addr, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
@@ -223,7 +221,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim1"),
+				ResourceClaimName: new("claim1"),
 			}}
 
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "missing-req")
@@ -236,7 +234,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim1"),
+				ResourceClaimName: new("claim1"),
 			}}
 
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
@@ -248,7 +246,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			pciAddr1 := pciAddr0300
 			pciAddr2 := pciAddr0400
 			createMetadataFile("claim1", "req1", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "claim1"},
+				Name: "claim1",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{
@@ -264,7 +262,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim1"),
+				ResourceClaimName: new("claim1"),
 			}}
 
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
@@ -277,7 +275,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should return the mdev UUID when present", func() {
 			uuid := "abcd1234-5678-90ab-cdef-1234567890ab"
 			createMetadataFile("mdev-claim", "vgpu-req", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "mdev-claim"},
+				Name: "mdev-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "vgpu-req",
 					Devices: []metadata.Device{{
@@ -290,7 +288,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-vgpu",
-				ResourceClaimName: ptr.To("mdev-claim"),
+				ResourceClaimName: new("mdev-claim"),
 			}}
 
 			result, err := GetMDevUUIDForClaim(tempDir, resourceClaims, "my-vgpu", "vgpu-req")
@@ -307,7 +305,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should return error when mdevUUID attribute not present", func() {
 			pciAddr := "0000:01:00.0"
 			createMetadataFile("pci-only", "req1", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "pci-only"},
+				Name: "pci-only",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -320,7 +318,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("pci-only"),
+				ResourceClaimName: new("pci-only"),
 			}}
 
 			_, err := GetMDevUUIDForClaim(tempDir, resourceClaims, "my-claim", "req1")
@@ -335,7 +333,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			mdevUUID := "11111111-2222-3333-4444-555555555555"
 
 			createMetadataFile("gpu-claim", "gpu-req", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim"},
+				Name: "gpu-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "gpu-req",
 					Devices: []metadata.Device{{
@@ -347,7 +345,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			})
 
 			createMetadataFile("vgpu-claim", "vgpu-req", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "vgpu-claim"},
+				Name: "vgpu-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "vgpu-req",
 					Devices: []metadata.Device{{
@@ -359,8 +357,8 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			})
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{
-				{Name: "claim-gpu", ResourceClaimName: ptr.To("gpu-claim")},
-				{Name: "claim-vgpu", ResourceClaimName: ptr.To("vgpu-claim")},
+				{Name: "claim-gpu", ResourceClaimName: new("gpu-claim")},
+				{Name: "claim-vgpu", ResourceClaimName: new("vgpu-claim")},
 			}
 
 			addr, err := GetPCIAddressForClaim(tempDir, resourceClaims, "claim-gpu", "gpu-req")
@@ -390,7 +388,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:                      "template-gpu-claim",
-				ResourceClaimTemplateName: ptr.To("gpu-template"),
+				ResourceClaimTemplateName: new("gpu-template"),
 			}}
 
 			addr, err := GetPCIAddressForClaim(tempDir, resourceClaims, "template-gpu-claim", "pci-req")
@@ -414,7 +412,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:                      "template-vgpu-claim",
-				ResourceClaimTemplateName: ptr.To("vgpu-template"),
+				ResourceClaimTemplateName: new("vgpu-template"),
 			}}
 
 			uuid, err := GetMDevUUIDForClaim(tempDir, resourceClaims, "template-vgpu-claim", "vgpu-req")
@@ -427,7 +425,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			mdevUUID := "12121212-3434-5656-7878-909090909090"
 
 			createMetadataFile("preexisting-claim", "pci-req", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "preexisting-claim"},
+				Name: "preexisting-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "pci-req",
 					Devices: []metadata.Device{{
@@ -439,8 +437,8 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			})
 
 			createTemplateMetadataFile("my-template-claim", "vgpu-req", &metadata.DeviceMetadata{
-				ObjectMeta:   metav1.ObjectMeta{Name: "generated-claim-def456"},
-				PodClaimName: ptr.To("my-template-claim"),
+				Name:         "generated-claim-def456",
+				PodClaimName: new("my-template-claim"),
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "vgpu-req",
 					Devices: []metadata.Device{{
@@ -452,8 +450,8 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			})
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{
-				{Name: "existing-ref", ResourceClaimName: ptr.To("preexisting-claim")},
-				{Name: "my-template-claim", ResourceClaimTemplateName: ptr.To("some-template")},
+				{Name: "existing-ref", ResourceClaimName: new("preexisting-claim")},
+				{Name: "my-template-claim", ResourceClaimTemplateName: new("some-template")},
 			}
 
 			addr, err := GetPCIAddressForClaim(tempDir, resourceClaims, "existing-ref", "pci-req")
@@ -468,7 +466,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should return error when template claim metadata not found", func() {
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:                      "missing-template-claim",
-				ResourceClaimTemplateName: ptr.To("nonexistent-template"),
+				ResourceClaimTemplateName: new("nonexistent-template"),
 			}}
 
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "missing-template-claim", "req1")
@@ -480,7 +478,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 	Context("request name mismatch in metadata content", func() {
 		It("should return error with available requests when request not found in metadata JSON", func() {
 			createMetadataFile("claim1", "req1", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "claim1"},
+				Name: "claim1",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "actual-req",
 					Devices: []metadata.Device{{
@@ -491,7 +489,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim1"),
+				ResourceClaimName: new("claim1"),
 			}}
 
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
@@ -509,7 +507,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			dir := filepath.Join(tempDir, resourceClaimsSubdir, "multi-driver-claim", "gpu-req")
 			writeMetadataJSON(dir, "gpu-a.example.com", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "multi-driver-claim"},
+				Name: "multi-driver-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "gpu-req",
 					Devices: []metadata.Device{{
@@ -523,7 +521,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 				}},
 			})
 			writeMetadataJSON(dir, "gpu-b.example.com", &metadata.DeviceMetadata{
-				ObjectMeta: metav1.ObjectMeta{Name: "multi-driver-claim"},
+				Name: "multi-driver-claim",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "gpu-req",
 					Devices: []metadata.Device{{
@@ -539,7 +537,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("multi-driver-claim"),
+				ResourceClaimName: new("multi-driver-claim"),
 			}}
 
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "gpu-req")
@@ -563,8 +561,8 @@ var _ = Describe("DownwardAPIAttributes", func() {
 			pciAddr := "0000:07:00.0"
 			v2Obj := `{"apiVersion":"metadata.resource.k8s.io/v2beta1","kind":"DeviceMetadata","metadata":{"name":"claim1"},"newField":"ignored"}`
 			v1Obj, err := json.Marshal(&metadata.DeviceMetadata{
-				TypeMeta:   metav1.TypeMeta{APIVersion: metadata.APIVersionV1Alpha1, Kind: "DeviceMetadata"},
-				ObjectMeta: metav1.ObjectMeta{Name: "claim1"},
+				APIVersion: metadata.APIVersionV1Alpha1, Kind: "DeviceMetadata",
+				Name: "claim1",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -580,7 +578,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim1"),
+				ResourceClaimName: new("claim1"),
 			}}
 			addr, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
 			Expect(err).ToNot(HaveOccurred())
@@ -594,7 +592,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim2"),
+				ResourceClaimName: new("claim2"),
 			}}
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
 			Expect(err).To(HaveOccurred())
@@ -608,7 +606,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim3"),
+				ResourceClaimName: new("claim3"),
 			}}
 			_, err := GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
 			Expect(err).To(HaveOccurred())
@@ -618,8 +616,8 @@ var _ = Describe("DownwardAPIAttributes", func() {
 		It("should fail if an entry's apiVersion cannot be peeked even when a later entry is valid", func() {
 			pciAddr := "0000:0a:00.0"
 			v1Obj, err := json.Marshal(&metadata.DeviceMetadata{
-				TypeMeta:   metav1.TypeMeta{APIVersion: metadata.APIVersionV1Alpha1, Kind: "DeviceMetadata"},
-				ObjectMeta: metav1.ObjectMeta{Name: "claim4"},
+				APIVersion: metadata.APIVersionV1Alpha1, Kind: "DeviceMetadata",
+				Name: "claim4",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -637,7 +635,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim4"),
+				ResourceClaimName: new("claim4"),
 			}}
 			_, err = GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
 			Expect(err).To(HaveOccurred())
@@ -651,8 +649,8 @@ var _ = Describe("DownwardAPIAttributes", func() {
 				metadata.APIVersionV1Alpha1,
 			)
 			goodV1, err := json.Marshal(&metadata.DeviceMetadata{
-				TypeMeta:   metav1.TypeMeta{APIVersion: metadata.APIVersionV1Alpha1, Kind: "DeviceMetadata"},
-				ObjectMeta: metav1.ObjectMeta{Name: "claim5"},
+				APIVersion: metadata.APIVersionV1Alpha1, Kind: "DeviceMetadata",
+				Name: "claim5",
 				Requests: []metadata.DeviceMetadataRequest{{
 					Name: "req1",
 					Devices: []metadata.Device{{
@@ -667,7 +665,7 @@ var _ = Describe("DownwardAPIAttributes", func() {
 
 			resourceClaims := []v1.VirtualMachineInstanceResourceClaim{{
 				Name:              "my-claim",
-				ResourceClaimName: ptr.To("claim5"),
+				ResourceClaimName: new("claim5"),
 			}}
 			_, err = GetPCIAddressForClaim(tempDir, resourceClaims, "my-claim", "req1")
 			Expect(err).To(HaveOccurred())

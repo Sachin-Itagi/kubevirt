@@ -53,8 +53,8 @@ var _ = Describe("SRIOV HostDevice", func() {
 		})
 
 		It("creates no device given no SRIOV interfaces", func() {
-			iface := v1.Interface{}
-			iface.Masquerade = &v1.InterfaceMasquerade{}
+			iface := v1.Interface{
+				Masquerade: &v1.InterfaceMasquerade{}}
 			vmi := &v1.VirtualMachineInstance{}
 			vmi.Spec.Domain.Devices.Interfaces = []v1.Interface{iface}
 
@@ -139,6 +139,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 				Alias:   newSRIOVAlias(netname1),
 				Source:  api.HostDeviceSource{Address: &hostPCIAddress1},
 				Type:    api.HostDevicePCI,
+				Mode:    "subsystem",
 				Managed: "no",
 			}
 			hostPCIAddress2 := api.Address{Type: api.AddressPCI, Domain: "0x0000", Bus: "0x81", Slot: "0x01", Function: "0x1"}
@@ -146,6 +147,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 				Alias:   newSRIOVAlias(netname1),
 				Source:  api.HostDeviceSource{Address: &hostPCIAddress2},
 				Type:    api.HostDevicePCI,
+				Mode:    "subsystem",
 				Managed: "no",
 			}
 			Expect(devices, err).To(Equal([]api.HostDevice{expectHostDevice1, expectHostDevice2}))
@@ -163,6 +165,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 				Alias:   newSRIOVAlias(netname1),
 				Source:  api.HostDeviceSource{Address: &hostPCIAddress1},
 				Type:    api.HostDevicePCI,
+				Mode:    "subsystem",
 				Managed: "no",
 			}
 			hostPCIAddress2 := api.Address{Type: api.AddressPCI, Domain: "0x0000", Bus: "0x81", Slot: "0x02", Function: "0x0"}
@@ -170,6 +173,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 				Alias:   newSRIOVAlias(netname2),
 				Source:  api.HostDeviceSource{Address: &hostPCIAddress2},
 				Type:    api.HostDevicePCI,
+				Mode:    "subsystem",
 				Managed: "no",
 			}
 			Expect(devices, err).To(Equal([]api.HostDevice{expectHostDevice1, expectHostDevice2}))
@@ -188,6 +192,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 				Alias:   newSRIOVAlias(netname1),
 				Source:  api.HostDeviceSource{Address: &hostPCIAddress1},
 				Type:    api.HostDevicePCI,
+				Mode:    "subsystem",
 				Managed: "no",
 				Address: &guestPCIAddress1,
 			}
@@ -222,6 +227,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 					Source:  api.HostDeviceSource{Address: &hostPCIAddress1},
 					Address: expectedGuestPCIAddress1,
 					Type:    api.HostDevicePCI,
+					Mode:    "subsystem",
 					Managed: "no",
 				}
 
@@ -230,6 +236,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 					Source:  api.HostDeviceSource{Address: &hostPCIAddress2},
 					Address: expectedGuestPCIAddress2,
 					Type:    api.HostDevicePCI,
+					Mode:    "subsystem",
 					Managed: "no",
 				}
 
@@ -262,6 +269,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 				Alias:     newSRIOVAlias(netname1),
 				Source:    api.HostDeviceSource{Address: &hostPCIAddress1},
 				Type:      api.HostDevicePCI,
+				Mode:      "subsystem",
 				Managed:   "no",
 				BootOrder: &api.BootOrder{Order: *iface.BootOrder},
 			}
@@ -292,6 +300,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 					Alias:     newSRIOVAlias(netname1),
 					Source:    api.HostDeviceSource{Address: &hostPCIAddress1},
 					Type:      api.HostDevicePCI,
+					Mode:      "subsystem",
 					Managed:   "no",
 					BootOrder: expectedBootOrder1,
 				}
@@ -300,6 +309,7 @@ var _ = Describe("SRIOV HostDevice", func() {
 					Alias:     newSRIOVAlias(netname2),
 					Source:    api.HostDeviceSource{Address: &hostPCIAddress2},
 					Type:      api.HostDevicePCI,
+					Mode:      "subsystem",
 					Managed:   "no",
 					BootOrder: expectedBootOrder2,
 				}
@@ -453,14 +463,14 @@ func newCallbackerStub(failRegister, failDeregister bool) *callbackerStub {
 	return &callbackerStub{
 		failRegister:   failRegister,
 		failDeregister: failDeregister,
-		eventChan:      make(chan interface{}, hostdevice.MaxConcurrentHotPlugDevicesEvents),
+		eventChan:      make(chan any, hostdevice.MaxConcurrentHotPlugDevicesEvents),
 	}
 }
 
 type callbackerStub struct {
 	failRegister   bool
 	failDeregister bool
-	eventChan      chan interface{}
+	eventChan      chan any
 }
 
 func (c *callbackerStub) Register() error {
@@ -477,7 +487,7 @@ func (c *callbackerStub) Deregister() error {
 	return nil
 }
 
-func (c *callbackerStub) EventChannel() <-chan interface{} {
+func (c *callbackerStub) EventChannel() <-chan any {
 	return c.eventChan
 }
 

@@ -13,6 +13,7 @@ go_library(
         "framework.go",
         "guest_agent.go",
         "guest_agent_probe_pause.go",
+        "memory.go",
         "pcihole64.go",
         "vm_lifecycle.go",
         "vmi_memory_overhead.go",
@@ -23,9 +24,9 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//pkg/apimachinery/patch:go_default_library",
+        "//pkg/dra:go_default_library",
         "//pkg/libvmi:go_default_library",
         "//pkg/libvmi/cloudinit:go_default_library",
-        "//pkg/pointer:go_default_library",
         "//pkg/virt-config/featuregate:go_default_library",
         "//staging/src/kubevirt.io/api/core/v1:go_default_library",
         "//staging/src/kubevirt.io/client-go/kubecli:go_default_library",

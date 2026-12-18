@@ -21,6 +21,7 @@ package rbac
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -52,7 +53,7 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 		Context("default cluster role", func() {
 
 			DescribeTable("should contain rule to", func(apiGroup, resource string, verbs ...string) {
-				clusterRole := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRole{}), defaultClusterRoleName).(*rbacv1.ClusterRole)
+				clusterRole := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRole](), defaultClusterRoleName).(*rbacv1.ClusterRole)
 				Expect(clusterRole).ToNot(BeNil())
 				expectExactRuleExists(clusterRole.Rules, apiGroup, resource, verbs...)
 
@@ -66,13 +67,13 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 		Context("default cluster role binding", func() {
 
 			It("should contain RoleRef to default cluster role", func() {
-				clusterRoleBinding := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRoleBinding{}), defaultClusterRoleName).(*rbacv1.ClusterRoleBinding)
+				clusterRoleBinding := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRoleBinding](), defaultClusterRoleName).(*rbacv1.ClusterRoleBinding)
 				Expect(clusterRoleBinding).ToNot(BeNil())
 				expectRoleRefToBe(clusterRoleBinding.RoleRef, "ClusterRole", defaultClusterRoleName)
 			})
 
 			DescribeTable("should contain subject to refer", func(kind, name string, verbs ...string) {
-				clusterRoleBinding := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRoleBinding{}), defaultClusterRoleName).(*rbacv1.ClusterRoleBinding)
+				clusterRoleBinding := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRoleBinding](), defaultClusterRoleName).(*rbacv1.ClusterRoleBinding)
 				Expect(clusterRoleBinding).ToNot(BeNil())
 				expectSubjectExists(clusterRoleBinding.Subjects, kind, name)
 			},
@@ -83,7 +84,7 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 		Context("admin cluster role", func() {
 
 			DescribeTable("should contain rule to", func(apiGroup, resource string, verbs ...string) {
-				clusterRole := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRole{}), ClusterRoleAdmin).(*rbacv1.ClusterRole)
+				clusterRole := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRole](), ClusterRoleAdmin).(*rbacv1.ClusterRole)
 				Expect(clusterRole).ToNot(BeNil())
 				expectExactRuleExists(clusterRole.Rules, apiGroup, resource, verbs...)
 			},
@@ -91,6 +92,7 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesVNC), virtv1.SubresourceGroupName, apiVMInstancesVNC, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesVNCScreenshot), virtv1.SubresourceGroupName, apiVMInstancesVNCScreenshot, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesPortForward), virtv1.SubresourceGroupName, apiVMInstancesPortForward, "get"),
+				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesVSOCK), virtv1.SubresourceGroupName, apiVMInstancesVSOCK, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesGuestOSInfo), virtv1.SubresourceGroupName, apiVMInstancesGuestOSInfo, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesFileSysList), virtv1.SubresourceGroupName, apiVMInstancesFileSysList, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesUserList), virtv1.SubresourceGroupName, apiVMInstancesUserList, "get"),
@@ -153,13 +155,14 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 		Context("edit cluster role", func() {
 
 			DescribeTable("should contain rule to", func(apiGroup, resource string, verbs ...string) {
-				clusterRole := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRole{}), ClusterRoleEdit).(*rbacv1.ClusterRole)
+				clusterRole := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRole](), ClusterRoleEdit).(*rbacv1.ClusterRole)
 				Expect(clusterRole).ToNot(BeNil())
 				expectExactRuleExists(clusterRole.Rules, apiGroup, resource, verbs...)
 			},
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesConsole), virtv1.SubresourceGroupName, apiVMInstancesConsole, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesVNC), virtv1.SubresourceGroupName, apiVMInstancesVNC, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesPortForward), virtv1.SubresourceGroupName, apiVMInstancesPortForward, "get"),
+				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesVSOCK), virtv1.SubresourceGroupName, apiVMInstancesVSOCK, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesGuestOSInfo), virtv1.SubresourceGroupName, apiVMInstancesGuestOSInfo, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesFileSysList), virtv1.SubresourceGroupName, apiVMInstancesFileSysList, "get"),
 				Entry(fmt.Sprintf("get %s/%s", virtv1.SubresourceGroupName, apiVMInstancesUserList), virtv1.SubresourceGroupName, apiVMInstancesUserList, "get"),
@@ -224,7 +227,7 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 		Context("migrate cluster role", func() {
 
 			DescribeTable("should contain rule to", func(apiGroup, resource string, verbs ...string) {
-				clusterRole := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRole{}), "kubevirt.io:migrate").(*rbacv1.ClusterRole)
+				clusterRole := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRole](), "kubevirt.io:migrate").(*rbacv1.ClusterRole)
 				Expect(clusterRole).ToNot(BeNil())
 				expectExactRuleExists(clusterRole.Rules, apiGroup, resource, verbs...)
 			},
@@ -236,7 +239,7 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 		Context("view cluster role", func() {
 
 			DescribeTable("should contain rule to", func(apiGroup, resource string, verbs ...string) {
-				clusterRole := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRole{}), ClusterRoleView).(*rbacv1.ClusterRole)
+				clusterRole := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRole](), ClusterRoleView).(*rbacv1.ClusterRole)
 				Expect(clusterRole).ToNot(BeNil())
 				expectExactRuleExists(clusterRole.Rules, apiGroup, resource, verbs...)
 			},
@@ -280,10 +283,24 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 			)
 		})
 
+		// The overlay subresources are driven by the snapshot controller, not users.
+		DescribeTable("should not contain a rule for", func(clusterRoleName, resource string) {
+			clusterRole := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRole](), clusterRoleName).(*rbacv1.ClusterRole)
+			Expect(clusterRole).ToNot(BeNil())
+			for _, rule := range clusterRole.Rules {
+				Expect(rule.Resources).ToNot(ContainElement(resource))
+			}
+		},
+			Entry("admin, virtualmachineinstances/externalsnapshot", ClusterRoleAdmin, "virtualmachineinstances/externalsnapshot"),
+			Entry("admin, virtualmachineinstances/commitsnapshot", ClusterRoleAdmin, "virtualmachineinstances/commitsnapshot"),
+			Entry("edit, virtualmachineinstances/externalsnapshot", ClusterRoleEdit, "virtualmachineinstances/externalsnapshot"),
+			Entry("edit, virtualmachineinstances/commitsnapshot", ClusterRoleEdit, "virtualmachineinstances/commitsnapshot"),
+		)
+
 		Context("instance type view cluster role", func() {
 
 			DescribeTable("should contain rule to", func(apiGroup, resource string, verbs ...string) {
-				clusterRole := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRole{}), instancetypeViewClusterRoleName).(*rbacv1.ClusterRole)
+				clusterRole := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRole](), instancetypeViewClusterRoleName).(*rbacv1.ClusterRole)
 				Expect(clusterRole).ToNot(BeNil())
 				expectExactRuleExists(clusterRole.Rules, apiGroup, resource, verbs...)
 			},
@@ -295,13 +312,13 @@ var _ = Describe("Cluster role and cluster role bindings", func() {
 		Context("instance type view cluster role binding", func() {
 
 			It("should contain RoleRef to instancetype view cluster role", func() {
-				clusterRoleBinding := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRoleBinding{}), instancetypeViewClusterRoleName).(*rbacv1.ClusterRoleBinding)
+				clusterRoleBinding := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRoleBinding](), instancetypeViewClusterRoleName).(*rbacv1.ClusterRoleBinding)
 				Expect(clusterRoleBinding).ToNot(BeNil())
 				expectRoleRefToBe(clusterRoleBinding.RoleRef, "ClusterRole", instancetypeViewClusterRoleName)
 			})
 
 			DescribeTable("should contain subject to refer", func(kind, name string, verbs ...string) {
-				clusterRoleBinding := getObject(clusterObjects, reflect.TypeOf(&rbacv1.ClusterRoleBinding{}), instancetypeViewClusterRoleName).(*rbacv1.ClusterRoleBinding)
+				clusterRoleBinding := getObject(clusterObjects, reflect.TypeFor[*rbacv1.ClusterRoleBinding](), instancetypeViewClusterRoleName).(*rbacv1.ClusterRoleBinding)
 				Expect(clusterRoleBinding).ToNot(BeNil())
 				expectSubjectExists(clusterRoleBinding.Subjects, kind, name)
 			},
@@ -362,10 +379,5 @@ func expectRoleRefToBe(roleRef rbacv1.RoleRef, kind, name string) {
 }
 
 func contains[T comparable](elems []T, v T) bool {
-	for _, s := range elems {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(elems, v)
 }

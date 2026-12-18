@@ -114,6 +114,10 @@ func (config *ClusterConfig) WorkloadEncryptionTDXEnabled() bool {
 	return config.IsFeatureGateEnabled(featuregate.WorkloadEncryptionTDX)
 }
 
+func (config *ClusterConfig) ARM64SecureBootEnabled() bool {
+	return config.IsFeatureGateEnabled(featuregate.ARM64SecureBoot)
+}
+
 func (config *ClusterConfig) DockerSELinuxMCSWorkaroundEnabled() bool {
 	return config.IsFeatureGateEnabled(featuregate.DockerSELinuxMCSWorkaround)
 }
@@ -150,10 +154,6 @@ func (config *ClusterConfig) DeclarativeHotplugVolumesEnabled() bool {
 	return config.IsFeatureGateEnabled(featuregate.DeclarativeHotplugVolumesGate)
 }
 
-func (config *ClusterConfig) PasstBindingEnabled() bool {
-	return config.IsFeatureGateEnabled(featuregate.PasstBinding)
-}
-
 func (config *ClusterConfig) DecentralizedLiveMigrationEnabled() bool {
 	return config.IsFeatureGateEnabled(featuregate.DecentralizedLiveMigration)
 }
@@ -164,6 +164,10 @@ func (config *ClusterConfig) GPUsWithDRAGateEnabled() bool {
 
 func (config *ClusterConfig) HostDevicesWithDRAEnabled() bool {
 	return config.IsFeatureGateEnabled(featuregate.HostDevicesWithDRAGate)
+}
+
+func (config *ClusterConfig) CPUsWithDRAGateEnabled() bool {
+	return config.IsFeatureGateEnabled(featuregate.CPUsWithDRAGate)
 }
 
 func (config *ClusterConfig) ConfigurableHypervisorEnabled() bool {
@@ -190,6 +194,15 @@ func (config *ClusterConfig) PCINUMAAwareTopologyEnabled() bool {
 
 func (config *ClusterConfig) IncrementalBackupEnabled() bool {
 	return config.IsFeatureGateEnabled(featuregate.IncrementalBackupGate)
+}
+
+func (config *ClusterConfig) ExternalVMSnapshotEnabled() bool {
+	return config.IsFeatureGateEnabled(featuregate.ExternalVMSnapshotGate)
+}
+
+func (config *ClusterConfig) OfflineIncrementalBackupEnabled() bool {
+	return config.IsFeatureGateEnabled(featuregate.OfflineIncrementalBackupGate) &&
+		config.IncrementalBackupEnabled()
 }
 
 func (config *ClusterConfig) RebootPolicyEnabled() bool {
@@ -254,4 +267,8 @@ func (config *ClusterConfig) TLSGroupPreferencesEnabled() bool {
 
 func (config *ClusterConfig) SCSIMultiIOThreadEnabled() bool {
 	return config.IsFeatureGateEnabled(featuregate.SCSIMultiIOThread)
+}
+
+func (config *ClusterConfig) DeclarativeVMStateEnabled() bool {
+	return config.IsFeatureGateEnabled(featuregate.DeclarativeVMState)
 }

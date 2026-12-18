@@ -26,7 +26,6 @@ import (
 
 	virtcontroller "kubevirt.io/kubevirt/pkg/controller"
 	controllertesting "kubevirt.io/kubevirt/pkg/controller/testing"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/testutils"
 )
 
@@ -58,7 +57,7 @@ var _ = Describe("Evacuation", func() {
 
 		vmiInformer, _ := testutils.NewFakeInformerWithIndexersFor(&v1.VirtualMachineInstance{}, cache.Indexers{
 			cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
-			"node": func(obj interface{}) (strings []string, e error) {
+			"node": func(obj any) (strings []string, e error) {
 				return []string{obj.(*v1.VirtualMachineInstance).Status.NodeName}, nil
 			},
 		})
@@ -233,8 +232,8 @@ var _ = Describe("Evacuation", func() {
 
 			updateKV(func(kv *v1.KubeVirt) {
 				kv.Spec.Configuration.MigrationConfiguration = &v1.MigrationConfiguration{
-					ParallelMigrationsPerCluster:      pointer.P(maxParallelMigrationsPerCluster),
-					ParallelOutboundMigrationsPerNode: pointer.P(maxParallelMigrationsPerSourceNode),
+					ParallelMigrationsPerCluster:      new(maxParallelMigrationsPerCluster),
+					ParallelOutboundMigrationsPerNode: new(maxParallelMigrationsPerSourceNode),
 				}
 			})
 
@@ -359,8 +358,8 @@ var _ = Describe("Evacuation", func() {
 
 			updateKV(func(kv *v1.KubeVirt) {
 				kv.Spec.Configuration.MigrationConfiguration = &v1.MigrationConfiguration{
-					ParallelMigrationsPerCluster:      pointer.P(maxParallelMigrationsPerCluster),
-					ParallelOutboundMigrationsPerNode: pointer.P(maxParallelMigrationsPerSourceNode),
+					ParallelMigrationsPerCluster:      new(maxParallelMigrationsPerCluster),
+					ParallelOutboundMigrationsPerNode: new(maxParallelMigrationsPerSourceNode),
 				}
 			})
 
@@ -396,9 +395,7 @@ var _ = Describe("Evacuation", func() {
 
 func newNode(name string) *k8sv1.Node {
 	return &k8sv1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
+		Name: name,
 		Spec: k8sv1.NodeSpec{},
 	}
 }
@@ -429,10 +426,8 @@ func newVirtualMachine(name string, nodeName string) *v1.VirtualMachineInstance 
 
 func newPod(vmi *v1.VirtualMachineInstance, name string, phase k8sv1.PodPhase, ownedByVMI bool) *k8sv1.Pod {
 	pod := &k8sv1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: vmi.Namespace,
-		},
+		Name:      name,
+		Namespace: vmi.Namespace,
 		Status: k8sv1.PodStatus{
 			Phase: phase,
 			ContainerStatuses: []k8sv1.ContainerStatus{

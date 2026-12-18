@@ -39,7 +39,6 @@ import (
 	"kubevirt.io/kubevirt/pkg/instancetype/conflict"
 	webhook "kubevirt.io/kubevirt/pkg/instancetype/webhooks/vm"
 	"kubevirt.io/kubevirt/pkg/libvmi"
-	"kubevirt.io/kubevirt/pkg/pointer"
 )
 
 type admitHandler interface {
@@ -76,29 +75,33 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 			fakeInstancetypeV1beta1 := fake.NewSimpleClientset().InstancetypeV1beta1()
 
 			virtClient.EXPECT().VirtualMachine(metav1.NamespaceDefault).Return(
-				fakeKubevirtV1.VirtualMachines(metav1.NamespaceDefault)).AnyTimes()
+				fakeKubevirtV1.VirtualMachines(metav1.NamespaceDefault),
+			).AnyTimes()
 
 			virtClient.EXPECT().VirtualMachineInstance(metav1.NamespaceDefault).Return(
-				fakeKubevirtV1.VirtualMachineInstances(metav1.NamespaceDefault)).AnyTimes()
+				fakeKubevirtV1.VirtualMachineInstances(metav1.NamespaceDefault),
+			).AnyTimes()
 
 			virtClient.EXPECT().VirtualMachineInstancetype(k8sv1.NamespaceDefault).Return(
-				fakeInstancetypeV1beta1.VirtualMachineInstancetypes(metav1.NamespaceDefault)).AnyTimes()
+				fakeInstancetypeV1beta1.VirtualMachineInstancetypes(metav1.NamespaceDefault),
+			).AnyTimes()
 
 			virtClient.EXPECT().VirtualMachineClusterInstancetype().Return(
-				fakeInstancetypeV1beta1.VirtualMachineClusterInstancetypes()).AnyTimes()
+				fakeInstancetypeV1beta1.VirtualMachineClusterInstancetypes(),
+			).AnyTimes()
 
 			virtClient.EXPECT().VirtualMachinePreference(k8sv1.NamespaceDefault).Return(
-				fakeInstancetypeV1beta1.VirtualMachinePreferences(metav1.NamespaceDefault)).AnyTimes()
+				fakeInstancetypeV1beta1.VirtualMachinePreferences(metav1.NamespaceDefault),
+			).AnyTimes()
 
 			virtClient.EXPECT().VirtualMachineClusterPreference().Return(
-				fakeInstancetypeV1beta1.VirtualMachineClusterPreferences()).AnyTimes()
+				fakeInstancetypeV1beta1.VirtualMachineClusterPreferences(),
+			).AnyTimes()
 
 			// TODO(lyarwood): Add WithNamespace to libinstancetype.builder and use here
 			testInstancetype := &v1beta1.VirtualMachineInstancetype{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      instancetypeName,
-					Namespace: metav1.NamespaceDefault,
-				},
+				Name:      instancetypeName,
+				Namespace: metav1.NamespaceDefault,
 				Spec: v1beta1.VirtualMachineInstancetypeSpec{
 					CPU: v1beta1.CPUInstancetype{
 						Guest: uint32(2),
@@ -109,24 +112,24 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				},
 			}
 			_, err := virtClient.VirtualMachineInstancetype(
-				metav1.NamespaceDefault).Create(context.Background(), testInstancetype, metav1.CreateOptions{})
+				metav1.NamespaceDefault,
+			).Create(context.Background(), testInstancetype, metav1.CreateOptions{})
 			Expect(err).ToNot(HaveOccurred())
 
 			// TODO(lyarwood): Add WithNamespace to libinstancetype.builder and use here
 			testPreference := &v1beta1.VirtualMachinePreference{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      preferenceName,
-					Namespace: metav1.NamespaceDefault,
-				},
+				Name:      preferenceName,
+				Namespace: metav1.NamespaceDefault,
 				Spec: v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Cores),
+						PreferredCPUTopology: new(v1beta1.Cores),
 					},
 				},
 			}
 
 			_, err = virtClient.VirtualMachinePreference(
-				metav1.NamespaceDefault).Create(context.Background(), testPreference, metav1.CreateOptions{})
+				metav1.NamespaceDefault,
+			).Create(context.Background(), testPreference, metav1.CreateOptions{})
 			Expect(err).ToNot(HaveOccurred())
 
 			vm = libvmi.NewVirtualMachine(
@@ -144,7 +147,7 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 					Sockets: 1,
 				},
 				Memory: &virtv1.Memory{
-					Guest: pointer.P(resource.MustParse("1Gi")),
+					Guest: new(resource.MustParse("1Gi")),
 				},
 			}
 
@@ -221,7 +224,8 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 
 		It("should reject if preference requirements are not met", func() {
 			testPreference, err := virtClient.VirtualMachinePreference(
-				metav1.NamespaceDefault).Get(context.Background(), preferenceName, metav1.GetOptions{})
+				metav1.NamespaceDefault,
+			).Get(context.Background(), preferenceName, metav1.GetOptions{})
 			Expect(err).ToNot(HaveOccurred())
 
 			testPreference.Spec.Requirements = &v1beta1.PreferenceRequirements{
@@ -247,7 +251,8 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 		DescribeTable("should reject if PreferSpread requested with",
 			func(vCPUs uint32, expectedPreferenceSpec v1beta1.VirtualMachinePreferenceSpec, expectedMessage string) {
 				testPreference, err := virtClient.VirtualMachinePreference(
-					metav1.NamespaceDefault).Get(context.Background(), preferenceName, metav1.GetOptions{})
+					metav1.NamespaceDefault,
+				).Get(context.Background(), preferenceName, metav1.GetOptions{})
 				Expect(err).ToNot(HaveOccurred())
 
 				testPreference.Spec = expectedPreferenceSpec
@@ -256,7 +261,8 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				Expect(err).ToNot(HaveOccurred())
 
 				testInstancetype, err := virtClient.VirtualMachineInstancetype(
-					metav1.NamespaceDefault).Get(context.Background(), instancetypeName, metav1.GetOptions{})
+					metav1.NamespaceDefault,
+				).Get(context.Background(), instancetypeName, metav1.GetOptions{})
 				Expect(err).ToNot(HaveOccurred())
 
 				testInstancetype.Spec.CPU.Guest = vCPUs
@@ -277,7 +283,7 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(3),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 					},
 				},
 				fmt.Sprintf(spreadAcrossSocketsCoresErrFmt, 3, 2),
@@ -286,7 +292,7 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(3),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 					},
 				},
 				fmt.Sprintf(spreadAcrossSocketsCoresErrFmt, 3, 2),
@@ -296,7 +302,7 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				v1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 					},
 				},
 				fmt.Sprintf(spreadAcrossSocketsCoresErrFmt, 2, 3),
@@ -306,7 +312,7 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				v1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 					},
 				},
 				fmt.Sprintf(spreadAcrossSocketsCoresErrFmt, 2, 3),
@@ -315,9 +321,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(2),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Ratio: pointer.P(uint32(3)),
+							Ratio: new(uint32(3)),
 						},
 					},
 				},
@@ -327,9 +333,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(2),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Ratio: pointer.P(uint32(3)),
+							Ratio: new(uint32(3)),
 						},
 					},
 				},
@@ -340,7 +346,7 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				v1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 					},
 				},
 				fmt.Sprintf(spreadAcrossSocketsCoresErrFmt, 4, 3),
@@ -350,7 +356,7 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				v1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(3),
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 					},
 				},
 				fmt.Sprintf(spreadAcrossSocketsCoresErrFmt, 4, 3),
@@ -359,9 +365,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(4),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Ratio: pointer.P(uint32(3)),
+							Ratio: new(uint32(3)),
 						},
 					},
 				},
@@ -371,9 +377,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(4),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Ratio: pointer.P(uint32(3)),
+							Ratio: new(uint32(3)),
 						},
 					},
 				},
@@ -383,9 +389,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(3),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossCoresThreads),
+							Across: new(v1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -395,9 +401,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(3),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossCoresThreads),
+							Across: new(v1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -407,9 +413,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(5),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossCoresThreads),
+							Across: new(v1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -419,9 +425,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(5),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossCoresThreads),
+							Across: new(v1beta1.SpreadAcrossCoresThreads),
 						},
 					},
 				},
@@ -431,9 +437,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(5),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossSocketsCoresThreads),
+							Across: new(v1beta1.SpreadAcrossSocketsCoresThreads),
 						},
 					},
 				},
@@ -443,9 +449,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(5),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossSocketsCoresThreads),
+							Across: new(v1beta1.SpreadAcrossSocketsCoresThreads),
 						},
 					},
 				},
@@ -456,9 +462,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				v1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(4),
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossSocketsCoresThreads),
+							Across: new(v1beta1.SpreadAcrossSocketsCoresThreads),
 						},
 					},
 				},
@@ -469,9 +475,9 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				v1beta1.VirtualMachinePreferenceSpec{
 					PreferSpreadSocketToCoreRatio: uint32(4),
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossSocketsCoresThreads),
+							Across: new(v1beta1.SpreadAcrossSocketsCoresThreads),
 						},
 					},
 				},
@@ -481,10 +487,10 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(6),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.Spread),
+						PreferredCPUTopology: new(v1beta1.Spread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossSocketsCoresThreads),
-							Ratio:  pointer.P(uint32(4)),
+							Across: new(v1beta1.SpreadAcrossSocketsCoresThreads),
+							Ratio:  new(uint32(4)),
 						},
 					},
 				},
@@ -494,10 +500,10 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				uint32(6),
 				v1beta1.VirtualMachinePreferenceSpec{
 					CPU: &v1beta1.CPUPreferences{
-						PreferredCPUTopology: pointer.P(v1beta1.DeprecatedPreferSpread),
+						PreferredCPUTopology: new(v1beta1.DeprecatedPreferSpread),
 						SpreadOptions: &v1beta1.SpreadOptions{
-							Across: pointer.P(v1beta1.SpreadAcrossSocketsCoresThreads),
-							Ratio:  pointer.P(uint32(4)),
+							Across: new(v1beta1.SpreadAcrossSocketsCoresThreads),
+							Ratio:  new(uint32(4)),
 						},
 					},
 				},
@@ -510,10 +516,11 @@ var _ = Describe("Instance type and Preference VirtualMachine Admitter", func() 
 				vm.Spec.Instancetype = nil
 
 				testPreference, err := virtClient.VirtualMachinePreference(
-					metav1.NamespaceDefault).Get(context.Background(), preferenceName, metav1.GetOptions{})
+					metav1.NamespaceDefault,
+				).Get(context.Background(), preferenceName, metav1.GetOptions{})
 				Expect(err).ToNot(HaveOccurred())
 
-				testPreference.Spec.CPU.PreferredCPUTopology = pointer.P(preferredCPUTopology)
+				testPreference.Spec.CPU.PreferredCPUTopology = new(preferredCPUTopology)
 
 				_, err = virtClient.VirtualMachinePreference(vm.Namespace).Update(context.Background(), testPreference, metav1.UpdateOptions{})
 				Expect(err).ToNot(HaveOccurred())

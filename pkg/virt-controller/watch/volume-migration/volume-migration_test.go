@@ -42,8 +42,6 @@ import (
 	"kubevirt.io/kubevirt/pkg/libdv"
 	"kubevirt.io/kubevirt/pkg/libvmi"
 	libvmistatus "kubevirt.io/kubevirt/pkg/libvmi/status"
-	"kubevirt.io/kubevirt/pkg/pointer"
-	virtpointer "kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	volumemigration "kubevirt.io/kubevirt/pkg/virt-controller/watch/volume-migration"
 )
@@ -75,18 +73,14 @@ var _ = Describe("Volume Migration", func() {
 			dvCSI = libdv.NewDataVolume(libdv.WithNamespace(ns), libdv.WithName(csiDVName), libdv.WithAnnotation(popAnn, "true"))
 			dvNoSCSI = libdv.NewDataVolume(libdv.WithNamespace(ns), libdv.WithName(noCSIDVName), libdv.WithAnnotation(popAnn, "true"))
 			pvcCSI := &k8sv1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      csiDVName,
-					Namespace: ns,
-				},
+				Name:      csiDVName,
+				Namespace: ns,
 				Spec: k8sv1.PersistentVolumeClaimSpec{
-					DataSourceRef: pointer.P(k8sv1.TypedObjectReference{}),
+					DataSourceRef: new(k8sv1.TypedObjectReference{}),
 				}}
 			pvcNOCSI := &k8sv1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      noCSIDVName,
-					Namespace: ns,
-				},
+				Name:      noCSIDVName,
+				Namespace: ns,
 			}
 
 			Expect(dataVolumeStore.Add(dvCSI)).To(Succeed())
@@ -95,15 +89,25 @@ var _ = Describe("Volume Migration", func() {
 			Expect(pvcStore.Add(pvcNOCSI)).To(Succeed())
 			for _, pvcName := range existingPVCs {
 				Expect(pvcStore.Add(&k8sv1.PersistentVolumeClaim{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      pvcName,
-						Namespace: ns,
-					},
+					Name:      pvcName,
+					Namespace: ns,
 					Spec: k8sv1.PersistentVolumeClaimSpec{
-						VolumeMode: pointer.P(k8sv1.PersistentVolumeBlock),
+						VolumeMode: new(k8sv1.PersistentVolumeBlock),
 					},
 				})).To(Succeed())
 			}
+		})
+
+		It("should refuse to migrate volumes while the disks are on snapshot overlays", func() {
+			vmi := libvmi.New(libvmi.WithNamespace(ns), libvmi.WithName("vmi"))
+			vmi.Status.Conditions = append(vmi.Status.Conditions, v1.VirtualMachineInstanceCondition{
+				Type:   v1.VirtualMachineInstanceOverlaySnapshotActive,
+				Status: k8sv1.ConditionTrue,
+			})
+			vm := libvmi.NewVirtualMachine(vmi)
+
+			Expect(volumemigration.ValidateVolumes(vmi, vm, dataVolumeStore, pvcStore)).
+				To(MatchError(ContainSubstring("snapshot overlays")))
 		})
 
 		DescribeTable("should validate the migrated volumes", func(vmi *v1.VirtualMachineInstance, vm *v1.VirtualMachine, expectError error) {
@@ -176,12 +180,10 @@ var _ = Describe("Volume Migration", func() {
 			dv := libdv.NewDataVolume(libdv.WithNamespace(ns), libdv.WithName(dvName))
 			dv.Status.Phase = cdiv1.Succeeded
 			pvc := &k8sv1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      dvName,
-					Namespace: ns,
-				},
+				Name:      dvName,
+				Namespace: ns,
 				Spec: k8sv1.PersistentVolumeClaimSpec{
-					DataSourceRef: pointer.P(k8sv1.TypedObjectReference{}),
+					DataSourceRef: new(k8sv1.TypedObjectReference{}),
 				},
 			}
 			Expect(dataVolumeStore.Add(dv)).To(Succeed())
@@ -314,9 +316,9 @@ var _ = Describe("Volume Migration", func() {
 			alreadyAddedVols := make(map[string]bool)
 			for _, v := range vmiVols {
 				pvcStore.Add(&k8sv1.PersistentVolumeClaim{
-					ObjectMeta: metav1.ObjectMeta{Name: v, Namespace: ns},
+					Name: v, Namespace: ns,
 					Spec: k8sv1.PersistentVolumeClaimSpec{
-						VolumeMode: virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+						VolumeMode: new(k8sv1.PersistentVolumeFilesystem),
 						Resources: k8sv1.VolumeResourceRequirements{
 							Requests: k8sv1.ResourceList{
 								k8sv1.ResourceStorage: resource.MustParse("1Gi"),
@@ -337,9 +339,9 @@ var _ = Describe("Volume Migration", func() {
 					continue
 				}
 				pvcStore.Add(&k8sv1.PersistentVolumeClaim{
-					ObjectMeta: metav1.ObjectMeta{Name: v, Namespace: ns},
+					Name: v, Namespace: ns,
 					Spec: k8sv1.PersistentVolumeClaimSpec{
-						VolumeMode: virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+						VolumeMode: new(k8sv1.PersistentVolumeFilesystem),
 						Resources: k8sv1.VolumeResourceRequirements{
 							Requests: k8sv1.ResourceList{
 								k8sv1.ResourceStorage: resource.MustParse("1Gi"),
@@ -710,7 +712,7 @@ var _ = Describe("Volume Migration", func() {
 			// on the VMI spec.
 			Entry("without any updates with a VM using a PVC and a containerdisk", libvmi.New(libvmi.WithPersistentVolumeClaim("disk0", "vol0"),
 				libvmistatus.WithStatus(libvmistatus.New(libvmistatus.WithMigratedVolume(v1.StorageMigratedVolumeInfo{VolumeName: "vol0"}))),
-				withContainerDisk("vol1", virtpointer.P(k8sv1.PullIfNotPresent))),
+				withContainerDisk("vol1", new(k8sv1.PullIfNotPresent))),
 				libvmi.NewVirtualMachine(libvmi.New(libvmi.WithPersistentVolumeClaim("disk0", "vol0"),
 					withContainerDisk("vol1", nil))),
 			),
@@ -730,10 +732,8 @@ var _ = Describe("Volume Migration", func() {
 
 		createPVCAndAddToStore := func(name string, volumeMode *k8sv1.PersistentVolumeMode, accessModes []k8sv1.PersistentVolumeAccessMode, requests, capacity k8sv1.ResourceList) *k8sv1.PersistentVolumeClaim {
 			pvc := &k8sv1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: ns,
-				},
+				Name:      name,
+				Namespace: ns,
 				Spec: k8sv1.PersistentVolumeClaimSpec{
 					VolumeMode:  volumeMode,
 					AccessModes: accessModes,
@@ -752,13 +752,13 @@ var _ = Describe("Volume Migration", func() {
 		It("should generate migrated volumes with source and destination info when VMI has migrated volumes status", func() {
 			// Create PVCs
 			sourcePVC := createPVCAndAddToStore("source-pvc",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
 			)
 			_ = createPVCAndAddToStore("dest-pvc",
-				virtpointer.P(k8sv1.PersistentVolumeBlock),
+				new(k8sv1.PersistentVolumeBlock),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteMany},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("20Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("20Gi")},
@@ -806,7 +806,7 @@ var _ = Describe("Volume Migration", func() {
 
 		It("should generate migrated volumes without source info when VMI has no migrated volumes status", func() {
 			_ = createPVCAndAddToStore("dest-pvc",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
@@ -835,7 +835,7 @@ var _ = Describe("Volume Migration", func() {
 
 		It("should generate migrated volumes without source info when migrated volume has no SourcePVCInfo", func() {
 			_ = createPVCAndAddToStore("dest-pvc",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
@@ -879,25 +879,25 @@ var _ = Describe("Volume Migration", func() {
 		It("should handle multiple volumes with mixed migration scenarios", func() {
 			// Create PVCs
 			sourcePVC1 := createPVCAndAddToStore("source-pvc-1",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
 			)
 			_ = createPVCAndAddToStore("dest-pvc-1",
-				virtpointer.P(k8sv1.PersistentVolumeBlock),
+				new(k8sv1.PersistentVolumeBlock),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteMany},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("20Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("20Gi")},
 			)
 			_ = createPVCAndAddToStore("dest-pvc-2",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("15Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("15Gi")},
 			)
 			_ = createPVCAndAddToStore("dest-pvc-3",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("5Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("5Gi")},
@@ -997,7 +997,7 @@ var _ = Describe("Volume Migration", func() {
 
 		It("should handle volumes with same PVC names (no migration)", func() {
 			_ = createPVCAndAddToStore("same-pvc",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
 				k8sv1.ResourceList{k8sv1.ResourceStorage: resource.MustParse("10Gi")},
@@ -1024,7 +1024,7 @@ var _ = Describe("Volume Migration", func() {
 
 		It("should correctly populate all PVC info fields", func() {
 			sourcePVC := createPVCAndAddToStore("source-pvc",
-				virtpointer.P(k8sv1.PersistentVolumeFilesystem),
+				new(k8sv1.PersistentVolumeFilesystem),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteOnce, k8sv1.ReadOnlyMany},
 				k8sv1.ResourceList{
 					k8sv1.ResourceStorage: resource.MustParse("10Gi"),
@@ -1036,7 +1036,7 @@ var _ = Describe("Volume Migration", func() {
 				},
 			)
 			destPVC := createPVCAndAddToStore("dest-pvc",
-				virtpointer.P(k8sv1.PersistentVolumeBlock),
+				new(k8sv1.PersistentVolumeBlock),
 				[]k8sv1.PersistentVolumeAccessMode{k8sv1.ReadWriteMany},
 				k8sv1.ResourceList{
 					k8sv1.ResourceStorage: resource.MustParse("20Gi"),
@@ -1095,10 +1095,8 @@ var _ = Describe("Volume Migration", func() {
 func addPVC(vmi *v1.VirtualMachineInstance, diskName, claim string) {
 	vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 		Name: diskName,
-		VolumeSource: v1.VolumeSource{
-			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-				PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{ClaimName: claim}},
-		},
+		PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+			ClaimName: claim},
 	})
 }
 
@@ -1106,10 +1104,8 @@ func withShareableVolume(diskName, claim string) libvmi.Option {
 	return func(vmi *v1.VirtualMachineInstance) {
 		vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks,
 			v1.Disk{Name: diskName,
-				DiskDevice: v1.DiskDevice{
-					Disk: &v1.DiskTarget{Bus: v1.DiskBusVirtio},
-				},
-				Shareable: virtpointer.P(true),
+				Disk:      &v1.DiskTarget{Bus: v1.DiskBusVirtio},
+				Shareable: new(true),
 			})
 		addPVC(vmi, diskName, claim)
 	}
@@ -1130,17 +1126,13 @@ func withHotpluggedVolume(diskName, claim string) libvmi.Option {
 	return func(vmi *v1.VirtualMachineInstance) {
 		vmi.Spec.Domain.Devices.Disks = append(vmi.Spec.Domain.Devices.Disks,
 			v1.Disk{Name: diskName,
-				DiskDevice: v1.DiskDevice{
-					Disk: &v1.DiskTarget{Bus: v1.DiskBusVirtio},
-				},
+				Disk: &v1.DiskTarget{Bus: v1.DiskBusVirtio},
 			})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: diskName,
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
-					PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{ClaimName: claim},
-					Hotpluggable:                      true,
-				},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName:    claim,
+				Hotpluggable: true,
 			},
 		})
 	}
@@ -1156,11 +1148,9 @@ func withContainerDisk(volName string, pullPolicy *k8sv1.PullPolicy) libvmi.Opti
 		}
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: volName,
-			VolumeSource: v1.VolumeSource{
-				ContainerDisk: &v1.ContainerDiskSource{
-					Image:           "image",
-					ImagePullPolicy: policy,
-				},
+			ContainerDisk: &v1.ContainerDiskSource{
+				Image:           "image",
+				ImagePullPolicy: policy,
 			},
 		})
 	}

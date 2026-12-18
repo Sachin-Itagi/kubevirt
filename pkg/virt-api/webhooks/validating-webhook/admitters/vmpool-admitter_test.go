@@ -56,10 +56,8 @@ var _ = Describe("Validating Pool Admitter", func() {
 				Name: "testdisk",
 			}).
 			WithVolume(v1.Volume{
-				Name: "testdisk",
-				VolumeSource: v1.VolumeSource{
-					ContainerDisk: testutils.NewFakeContainerDiskSource(),
-				},
+				Name:          "testdisk",
+				ContainerDisk: testutils.NewFakeContainerDiskSource(),
 			})
 
 		return &poolv1.VirtualMachinePool{
@@ -77,7 +75,7 @@ var _ = Describe("Validating Pool Admitter", func() {
 	}
 
 	DescribeTable("should reject documents containing unknown or missing fields for", func(data string, validationResult string, gvr metav1.GroupVersionResource, review func(ctx context.Context, ar *admissionv1.AdmissionReview) *admissionv1.AdmissionResponse) {
-		input := map[string]interface{}{}
+		input := map[string]any{}
 		json.Unmarshal([]byte(data), &input)
 
 		ar := &admissionv1.AdmissionReview{
@@ -151,10 +149,8 @@ var _ = Describe("Validating Pool Admitter", func() {
 								Name: "testdisk",
 							}).
 							WithVolume(v1.Volume{
-								Name: "testdisk",
-								VolumeSource: v1.VolumeSource{
-									ContainerDisk: testutils.NewFakeContainerDiskSource(),
-								},
+								Name:          "testdisk",
+								ContainerDisk: testutils.NewFakeContainerDiskSource(),
 							}).
 							BuildTemplate(),
 					},
@@ -316,5 +312,21 @@ var _ = Describe("Validating Pool Admitter", func() {
 
 		resp := poolAdmitter.Admit(context.Background(), ar)
 		Expect(resp.Allowed).To(BeTrue())
+	})
+
+	It("should reject a pool with an empty virtualMachineTemplate without panicking", func() {
+		ar := &admissionv1.AdmissionReview{
+			Request: &admissionv1.AdmissionRequest{
+				Operation: admissionv1.Create,
+				Resource:  webhooks.VirtualMachinePoolGroupVersionResource,
+				Object: runtime.RawExtension{
+					Raw: []byte(`{"apiVersion":"pool.kubevirt.io/v1beta1","kind":"VirtualMachinePool","metadata":{"name":"pool","namespace":"default"},"spec":{"selector":{"matchLabels":{"app":"test"}},"virtualMachineTemplate":{}}}`),
+				},
+			},
+		}
+
+		resp := poolAdmitter.Admit(context.Background(), ar)
+		Expect(resp.Allowed).To(BeFalse())
+		Expect(resp.Result.Details.Causes).To(ContainElement(HaveField("Message", "missing virtual machine template.")))
 	})
 })

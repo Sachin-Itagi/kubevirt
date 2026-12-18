@@ -55,7 +55,7 @@ var _ = Describe("Clone mutating webhook", func() {
 
 		expectedVirtualMachineCloneSpec := vmClone.Spec.DeepCopy()
 		expectedVirtualMachineCloneSpec.Target = &k8sv1.TypedLocalObjectReference{
-			APIGroup: pointer.P(virtualMachineAPIGroup),
+			APIGroup: new(virtualMachineAPIGroup),
 			Kind:     virtualMachineKind,
 			Name:     fmt.Sprintf("clone-%s-%s", expectedVirtualMachineCloneSpec.Source.Name, expectedTargetSuffix),
 		}
@@ -120,10 +120,8 @@ type option func(vmClone *clone.VirtualMachineClone)
 
 func newVirtualMachineClone(options ...option) *clone.VirtualMachineClone {
 	newVMClone := &clone.VirtualMachineClone{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "kubevirt-test-default",
-			Name:      "testclone",
-		},
+		Namespace: "kubevirt-test-default",
+		Name:      "testclone",
 	}
 
 	for _, optionFunc := range options {
@@ -144,7 +142,7 @@ const (
 func withVirtualMachineSource(virtualMachineName string) option {
 	return func(vmClone *clone.VirtualMachineClone) {
 		vmClone.Spec.Source = &k8sv1.TypedLocalObjectReference{
-			APIGroup: pointer.P(virtualMachineAPIGroup),
+			APIGroup: new(virtualMachineAPIGroup),
 			Kind:     virtualMachineKind,
 			Name:     virtualMachineName,
 		}
@@ -154,7 +152,7 @@ func withVirtualMachineSource(virtualMachineName string) option {
 func withVirtualMachineSnapshotSource(virtualMachineSnapshotName string) option {
 	return func(vmClone *clone.VirtualMachineClone) {
 		vmClone.Spec.Source = &k8sv1.TypedLocalObjectReference{
-			APIGroup: pointer.P(virtualMachineSnapshotAPIGroup),
+			APIGroup: new(virtualMachineSnapshotAPIGroup),
 			Kind:     virtualMachineSnapshotKind,
 			Name:     virtualMachineSnapshotName,
 		}
@@ -164,7 +162,7 @@ func withVirtualMachineSnapshotSource(virtualMachineSnapshotName string) option 
 func withVirtualMachineTarget(virtualMachineName string) option {
 	return func(vmClone *clone.VirtualMachineClone) {
 		vmClone.Spec.Target = &k8sv1.TypedLocalObjectReference{
-			APIGroup: pointer.P(virtualMachineAPIGroup),
+			APIGroup: new(virtualMachineAPIGroup),
 			Kind:     virtualMachineKind,
 			Name:     virtualMachineName,
 		}

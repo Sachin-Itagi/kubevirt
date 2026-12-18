@@ -40,10 +40,10 @@ import (
 	"kubevirt.io/kubevirt/pkg/certificates/triple"
 	"kubevirt.io/kubevirt/pkg/certificates/triple/cert"
 	"kubevirt.io/kubevirt/pkg/controller"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
 	fakestrategy "kubevirt.io/kubevirt/pkg/virt-operator/resource/apply/fake"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/components"
+	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/install"
 	"kubevirt.io/kubevirt/pkg/virt-operator/util"
 
 	networkv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
@@ -52,9 +52,11 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/record"
+	apiregv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 
 	v1 "kubevirt.io/api/core/v1"
 )
@@ -89,6 +91,65 @@ const (
 var _ = Describe("Apply", func() {
 
 	Context("Services", func() {
+		DescribeTable("should account for server-assigned Service networking without hiding managed drift",
+			func(changeDesired, changeCached func(*corev1.Service), expectPatch bool) {
+				desired := components.NewApiServerService(Namespace)
+				cached := desired.DeepCopy()
+				cached.Spec.ClusterIP = "10.0.0.1"
+				cached.Spec.ClusterIPs = []string{"10.0.0.1"}
+				cached.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
+				cached.Spec.IPFamilyPolicy = new(corev1.IPFamilyPolicySingleStack)
+				cached.Spec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyCluster)
+				cached.Spec.SessionAffinity = corev1.ServiceAffinityNone
+				if changeDesired != nil {
+					changeDesired(desired)
+				}
+				if changeCached != nil {
+					changeCached(cached)
+				}
+				expectedSpec := desired.Spec.DeepCopy()
+				expectedSpec.ClusterIP = cached.Spec.ClusterIP
+				expectedSpec.Type = cached.Spec.Type
+				expectedSpec.SessionAffinity = corev1.ServiceAffinityNone
+				originalCached := cached.DeepCopy()
+				payload, err := generateServicePatch(cached, desired)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(cached).To(Equal(originalCached), "comparison must not mutate the informer cache")
+				if expectPatch {
+					ops, err := jsonpatch.DecodePatch(payload)
+					Expect(err).NotTo(HaveOccurred())
+					original, err := json.Marshal(originalCached)
+					Expect(err).NotTo(HaveOccurred())
+					patched, err := ops.Apply(original)
+					Expect(err).NotTo(HaveOccurred())
+					actual := &corev1.Service{}
+					Expect(json.Unmarshal(patched, actual)).To(Succeed())
+					Expect(actual.Spec).To(Equal(*expectedSpec))
+					Expect(string(payload)).NotTo(ContainSubstring("\"clusterIPs\""), "leave allocation fields out of the patch when unspecified")
+				} else {
+					Expect(payload).To(BeEmpty())
+				}
+			},
+			Entry("unchanged allocated fields", nil, nil, false),
+			Entry("headless Service", nil, func(s *corev1.Service) {
+				s.Spec.ClusterIP = corev1.ClusterIPNone
+				s.Spec.ClusterIPs = []string{corev1.ClusterIPNone}
+			}, false),
+			Entry("selector drift", nil, func(s *corev1.Service) { s.Spec.Selector = map[string]string{"drift": "injected"} }, true),
+			Entry("internal traffic policy drift", nil, func(s *corev1.Service) {
+				s.Spec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyLocal)
+			}, true),
+			Entry("explicit internal traffic policy", func(s *corev1.Service) {
+				s.Spec.InternalTrafficPolicy = new(corev1.ServiceInternalTrafficPolicyLocal)
+			}, nil, true),
+			Entry("explicit IP family policy", func(s *corev1.Service) {
+				s.Spec.IPFamilyPolicy = new(corev1.IPFamilyPolicyRequireDualStack)
+			}, nil, true),
+			Entry("explicit IP families", func(s *corev1.Service) { s.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv6Protocol} }, nil, true),
+			Entry("matching explicit IP family policy", func(s *corev1.Service) {
+				s.Spec.IPFamilyPolicy = new(corev1.IPFamilyPolicySingleStack)
+			}, nil, false),
+		)
 
 		It("should not patch if ClusterIp is empty during update", func() {
 			cachedService := &corev1.Service{}
@@ -179,10 +240,8 @@ var _ = Describe("Apply", func() {
 			clientset.EXPECT().KubeVirt(Namespace).Return(kvInterface).AnyTimes()
 
 			kv = &v1.KubeVirt{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "kubevirt",
-					Namespace: operatorNamespace,
-				},
+				Name:      "kubevirt",
+				Namespace: operatorNamespace,
 			}
 		})
 
@@ -370,10 +429,8 @@ var _ = Describe("Apply", func() {
 			externalBundle, _, err := components.MergeCABundle(externalCrt, []byte(cert.EncodeCertPEM(externalCrt.Leaf)), time.Hour)
 			Expect(err).ToNot(HaveOccurred())
 			externalCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      components.ExternalKubeVirtCAConfigMapName,
-					Namespace: kv.Namespace,
-				},
+				Name:      components.ExternalKubeVirtCAConfigMapName,
+				Namespace: kv.Namespace,
 				BinaryData: map[string][]byte{
 					components.CABundleKey: externalBundle,
 				},
@@ -414,11 +471,11 @@ var _ = Describe("Apply", func() {
 			Expect(err).ToNot(HaveOccurred())
 			caCert := &tls.Certificate{Leaf: caKeyPair.Cert, PrivateKey: caKeyPair.Key}
 
-			backupCASecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "kubevirt-backup-ca", Namespace: operatorNamespace}}
-			apiSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: components.VirtApiCertSecretName, Namespace: operatorNamespace}}
+			backupCASecret := &corev1.Secret{Name: "kubevirt-backup-ca", Namespace: operatorNamespace}
+			apiSecret := &corev1.Secret{Name: components.VirtApiCertSecretName, Namespace: operatorNamespace}
 
 			r := &Reconciler{
-				kv:             &v1.KubeVirt{ObjectMeta: metav1.ObjectMeta{Name: "kubevirt", Namespace: operatorNamespace}},
+				kv:             &v1.KubeVirt{Name: "kubevirt", Namespace: operatorNamespace},
 				targetStrategy: &fakestrategy.FakeStrategy{FakeCertificateSecrets: []*corev1.Secret{backupCASecret, apiSecret}},
 				stores:         stores,
 				k8sClient:      coreclientset,
@@ -439,14 +496,10 @@ var _ = Describe("Apply", func() {
 
 		newServiceAccount := func() *corev1.ServiceAccount {
 			return &corev1.ServiceAccount{
-				TypeMeta: metav1.TypeMeta{
-					APIVersion: "v1",
-					Kind:       "ServiceAccount",
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: "namespace",
-					Name:      "name",
-				},
+				APIVersion: "v1",
+				Kind:       "ServiceAccount",
+				Namespace:  "namespace",
+				Name:       "name",
 			}
 		}
 
@@ -546,6 +599,56 @@ var _ = Describe("Apply", func() {
 		})
 	})
 
+	Context("APIServices", func() {
+		DescribeTable("should compare APIService references using the default HTTPS port",
+			func(desiredPort, cachedPort *int32, changeMetadata, expectPatch bool) {
+				kv := &v1.KubeVirt{}
+				desired := components.NewVirtAPIAPIServices(Namespace)[0]
+				injectOperatorMetadata(kv, &desired.ObjectMeta, "", "", "", true)
+				cached := desired.DeepCopy()
+				desired.Spec.Service.Port = desiredPort
+				cached.Spec.Service.Port = cachedPort
+				if changeMetadata {
+					desired.Labels["test-label"] = "updated"
+				}
+				expected := desired.DeepCopy()
+				if expected.Spec.Service.Port == nil {
+					expected.Spec.Service.Port = new(int32(443))
+				}
+				originalCached := cached.DeepCopy()
+				store := cache.NewStore(cache.MetaNamespaceKeyFunc)
+				Expect(store.Add(cached)).To(Succeed())
+				client := install.NewMockAPIServiceInterface(gomock.NewController(GinkgoT()))
+				if expectPatch {
+					client.EXPECT().Patch(gomock.Any(), desired.Name, types.JSONPatchType, gomock.Any(), metav1.PatchOptions{}).
+						DoAndReturn(func(
+							_ context.Context, _ string, _ types.PatchType, payload []byte, _ metav1.PatchOptions, _ ...string,
+						) (*apiregv1.APIService, error) {
+							ops, err := jsonpatch.DecodePatch(payload)
+							Expect(err).NotTo(HaveOccurred())
+							original, err := json.Marshal(originalCached)
+							Expect(err).NotTo(HaveOccurred())
+							patched, err := ops.Apply(original)
+							Expect(err).NotTo(HaveOccurred())
+							actual := &apiregv1.APIService{}
+							Expect(json.Unmarshal(patched, actual)).To(Succeed())
+							Expect(actual.Spec.Service.Port).To(Equal(expected.Spec.Service.Port))
+							Expect(actual.Labels).To(Equal(expected.Labels))
+							return actual, nil
+						})
+				}
+				r := &Reconciler{kv: kv, stores: util.Stores{APIServiceCache: store}, aggregatorclient: client}
+				Expect(r.createOrUpdateAPIService(desired, nil)).To(Succeed())
+				Expect(cached).To(Equal(originalCached), "defaulting and metadata merging must not mutate the informer cache")
+			},
+			Entry("omitted port equals 443", nil, new(int32(443)), false, false),
+			Entry("non-default observed port is repaired", nil, new(int32(8443)), false, true),
+			Entry("explicit non-default port is enforced", new(int32(8443)), new(int32(443)), false, true),
+			Entry("explicit matching port is unchanged", new(int32(8443)), new(int32(8443)), false, false),
+			Entry("metadata drift is repaired without modifying cached metadata", nil, new(int32(443)), true, true),
+		)
+	})
+
 	Context("should handle service endpoint updates", func() {
 
 		config := getConfig("fake-registry", "v9.9.9")
@@ -578,16 +681,14 @@ var _ = Describe("Apply", func() {
 			},
 			Entry("should do nothing if cached service has ClusterIP set and target does not (clusterIP is dynamically assigned when empty)",
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-							v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-							v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-							v1.KubeVirtGenerationAnnotation:        "1",
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+						v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
+						v1.KubeVirtGenerationAnnotation:        "1",
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						ClusterIP: "2.2.2.2",
@@ -595,16 +696,14 @@ var _ = Describe("Apply", func() {
 					},
 				},
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-							v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-							v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-							v1.KubeVirtGenerationAnnotation:        "1",
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+						v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
+						v1.KubeVirtGenerationAnnotation:        "1",
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						Type: corev1.ServiceTypeClusterIP,
@@ -613,15 +712,13 @@ var _ = Describe("Apply", func() {
 				false, false),
 			Entry("should update labels, annotations on update",
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    "oldversion",
-							v1.InstallStrategyRegistryAnnotation:   "oldversion",
-							v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    "oldversion",
+						v1.InstallStrategyRegistryAnnotation:   "oldversion",
+						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						Selector: map[string]string{
@@ -642,15 +739,13 @@ var _ = Describe("Apply", func() {
 					},
 				},
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-							v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-							v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+						v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						Selector: map[string]string{
@@ -673,16 +768,14 @@ var _ = Describe("Apply", func() {
 				true, false),
 			Entry("no-op with identical specs",
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-							v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-							v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-							v1.KubeVirtGenerationAnnotation:        "1",
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+						v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
+						v1.KubeVirtGenerationAnnotation:        "1",
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						Selector: map[string]string{
@@ -711,16 +804,14 @@ var _ = Describe("Apply", func() {
 					},
 				},
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-							v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-							v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-							v1.KubeVirtGenerationAnnotation:        "1",
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+						v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
+						v1.KubeVirtGenerationAnnotation:        "1",
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						Selector: map[string]string{
@@ -751,15 +842,13 @@ var _ = Describe("Apply", func() {
 				false, false),
 			Entry("should patch spec when selectors differ",
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    "old",
-							v1.InstallStrategyRegistryAnnotation:   "old",
-							v1.InstallStrategyIdentifierAnnotation: "old",
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    "old",
+						v1.InstallStrategyRegistryAnnotation:   "old",
+						v1.InstallStrategyIdentifierAnnotation: "old",
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						Selector: map[string]string{
@@ -788,15 +877,13 @@ var _ = Describe("Apply", func() {
 					},
 				},
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
-							v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
-							v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
-						},
-						Labels: map[string]string{
-							v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
-						},
+					Annotations: map[string]string{
+						v1.InstallStrategyVersionAnnotation:    config.GetKubeVirtVersion(),
+						v1.InstallStrategyRegistryAnnotation:   config.GetImageRegistry(),
+						v1.InstallStrategyIdentifierAnnotation: config.GetDeploymentID(),
+					},
+					Labels: map[string]string{
+						v1.ManagedByLabel: v1.ManagedByLabelOperatorValue,
 					},
 					Spec: corev1.ServiceSpec{
 						Selector: map[string]string{
@@ -836,20 +923,16 @@ var _ = Describe("Apply", func() {
 			},
 			Entry("should delete and recreate service if of mixed 'type'.",
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.KubeVirtGenerationAnnotation: "1",
-						},
+					Annotations: map[string]string{
+						v1.KubeVirtGenerationAnnotation: "1",
 					},
 					Spec: corev1.ServiceSpec{
 						Type: corev1.ServiceTypeClusterIP,
 					},
 				},
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.KubeVirtGenerationAnnotation: "1",
-						},
+					Annotations: map[string]string{
+						v1.KubeVirtGenerationAnnotation: "1",
 					},
 					Spec: corev1.ServiceSpec{
 						Type: corev1.ServiceTypeNodePort,
@@ -857,20 +940,16 @@ var _ = Describe("Apply", func() {
 				}),
 			Entry("should delete and recreate service if not of type ClusterIP.",
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.KubeVirtGenerationAnnotation: "1",
-						},
+					Annotations: map[string]string{
+						v1.KubeVirtGenerationAnnotation: "1",
 					},
 					Spec: corev1.ServiceSpec{
 						Type: corev1.ServiceTypeNodePort,
 					},
 				},
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.KubeVirtGenerationAnnotation: "1",
-						},
+					Annotations: map[string]string{
+						v1.KubeVirtGenerationAnnotation: "1",
 					},
 					Spec: corev1.ServiceSpec{
 						Type: corev1.ServiceTypeNodePort,
@@ -878,10 +957,8 @@ var _ = Describe("Apply", func() {
 				}),
 			Entry("should delete and recreate service if ClusterIP changes (clusterIP is not mutable)",
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.KubeVirtGenerationAnnotation: "1",
-						},
+					Annotations: map[string]string{
+						v1.KubeVirtGenerationAnnotation: "1",
 					},
 					Spec: corev1.ServiceSpec{
 						ClusterIP: "2.2.2.2",
@@ -889,10 +966,8 @@ var _ = Describe("Apply", func() {
 					},
 				},
 				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Annotations: map[string]string{
-							v1.KubeVirtGenerationAnnotation: "1",
-						},
+					Annotations: map[string]string{
+						v1.KubeVirtGenerationAnnotation: "1",
 					},
 					Spec: corev1.ServiceSpec{
 						ClusterIP: "1.1.1.1",
@@ -924,10 +999,8 @@ var _ = Describe("Apply", func() {
 
 			expectations := &util.Expectations{}
 			kv = &v1.KubeVirt{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "kubevirt",
-					Namespace: "kubevirt",
-				},
+				Name:      "kubevirt",
+				Namespace: "kubevirt",
 				Spec: v1.KubeVirtSpec{
 					Configuration: v1.KubeVirtConfiguration{
 						DeveloperConfiguration: &v1.DeveloperConfiguration{
@@ -955,12 +1028,10 @@ var _ = Describe("Apply", func() {
 		})
 		createLease := func(holder string) *coordinationv1.Lease {
 			return &coordinationv1.Lease{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      components.VirtSynchronizationControllerName,
-					Namespace: kubevirtNamespace,
-				},
+				Name:      components.VirtSynchronizationControllerName,
+				Namespace: kubevirtNamespace,
 				Spec: coordinationv1.LeaseSpec{
-					HolderIdentity: pointer.P(holder),
+					HolderIdentity: new(holder),
 				},
 			}
 		}
@@ -1013,11 +1084,9 @@ var _ = Describe("Apply", func() {
 		},
 			Entry("should not populate synchronization address, if no pod found", nil, "", ""),
 			Entry("should not populate synchronization address, if pod is terminating", &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:              synchronizationControllerPodName,
-					Namespace:         kubevirtNamespace,
-					DeletionTimestamp: pointer.P(metav1.Now()),
-				},
+				Name:              synchronizationControllerPodName,
+				Namespace:         kubevirtNamespace,
+				DeletionTimestamp: new(metav1.Now()),
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{
 						{
@@ -1027,17 +1096,13 @@ var _ = Describe("Apply", func() {
 				},
 			}, "", ""),
 			Entry("if pod found without migration network, without ip address", &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-				},
-				Status: corev1.PodStatus{},
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
+				Status:    corev1.PodStatus{},
 			}, "", ""),
 			Entry("if pod found without migration network, but with ip address", &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-				},
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{
 						{
@@ -1047,13 +1112,11 @@ var _ = Describe("Apply", func() {
 				},
 			}, "", "1.1.1.1:9185"),
 			Entry("if pod found with migration network, use the migration ip address", &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-					Annotations: map[string]string{
-						networkv1.NetworkAttachmentAnnot: networkAnnotationValue,
-						networkv1.NetworkStatusAnnot:     networkStatusAnnotationValue,
-					},
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
+				Annotations: map[string]string{
+					networkv1.NetworkAttachmentAnnot: networkAnnotationValue,
+					networkv1.NetworkStatusAnnot:     networkStatusAnnotationValue,
 				},
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{
@@ -1064,13 +1127,11 @@ var _ = Describe("Apply", func() {
 				},
 			}, "", "2.2.2.2:9185"),
 			Entry("if pod found with migration network, use the migration ip address, and defined port", &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-					Annotations: map[string]string{
-						networkv1.NetworkAttachmentAnnot: networkAnnotationValue,
-						networkv1.NetworkStatusAnnot:     networkStatusAnnotationValue,
-					},
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
+				Annotations: map[string]string{
+					networkv1.NetworkAttachmentAnnot: networkAnnotationValue,
+					networkv1.NetworkStatusAnnot:     networkStatusAnnotationValue,
 				},
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{
@@ -1081,10 +1142,8 @@ var _ = Describe("Apply", func() {
 				},
 			}, "1234", "2.2.2.2:1234"),
 			Entry("if pod found with IPv6 address, address should be bracket-wrapped", &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-				},
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{
 						{
@@ -1106,15 +1165,13 @@ var _ = Describe("Apply", func() {
 			}
 			// datapath unset → Direct; crosscluster0 on pod must not be advertised
 			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-					Annotations: map[string]string{
-						networkv1.NetworkStatusAnnot: `[
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
+				Annotations: map[string]string{
+					networkv1.NetworkStatusAnnot: `[
                           {"name":"cbr0","interface":"eth0","ips":["10.244.0.1"],"default":true},
                           {"name":"kubevirt/crosscluster-cni","interface":"crosscluster0","ips":["172.22.42.12"]}
                         ]`,
-					},
 				},
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{{IP: "10.244.0.1"}},
@@ -1140,13 +1197,11 @@ var _ = Describe("Apply", func() {
 			}
 			kv.Spec.Configuration.MigrationConfiguration = &v1.MigrationConfiguration{
 				DecentralizedLiveMigrationDatapath: &datapath,
-				CrossClusterNetwork:                pointer.P("kubevirt/crosscluster-cni"),
+				CrossClusterNetwork:                new("kubevirt/crosscluster-cni"),
 			}
 			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-				},
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{{IP: "10.244.0.1"}},
 				},
@@ -1171,18 +1226,16 @@ var _ = Describe("Apply", func() {
 			}
 			kv.Spec.Configuration.MigrationConfiguration = &v1.MigrationConfiguration{
 				DecentralizedLiveMigrationDatapath: &datapath,
-				CrossClusterNetwork:                pointer.P("kubevirt/crosscluster-cni"),
+				CrossClusterNetwork:                new("kubevirt/crosscluster-cni"),
 			}
 			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-					Annotations: map[string]string{
-						networkv1.NetworkStatusAnnot: `[
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
+				Annotations: map[string]string{
+					networkv1.NetworkStatusAnnot: `[
                           {"name":"cbr0","interface":"eth0","ips":["10.244.0.1"],"default":true},
                           {"name":"kubevirt/crosscluster-cni","interface":"crosscluster0","ips":["172.22.42.12"]}
                         ]`,
-					},
 				},
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{{IP: "10.244.0.1"}},
@@ -1208,16 +1261,14 @@ var _ = Describe("Apply", func() {
 			}
 			kv.Spec.Configuration.MigrationConfiguration = &v1.MigrationConfiguration{
 				DecentralizedLiveMigrationDatapath: &datapath,
-				Network:                            pointer.P("kubevirt/lm-network"),
+				Network:                            new("kubevirt/lm-network"),
 			}
 			pod := &corev1.Pod{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      synchronizationControllerPodName,
-					Namespace: kubevirtNamespace,
-					Annotations: map[string]string{
-						networkv1.NetworkAttachmentAnnot: networkAnnotationValue,
-						networkv1.NetworkStatusAnnot:     networkStatusAnnotationValue,
-					},
+				Name:      synchronizationControllerPodName,
+				Namespace: kubevirtNamespace,
+				Annotations: map[string]string{
+					networkv1.NetworkAttachmentAnnot: networkAnnotationValue,
+					networkv1.NetworkStatusAnnot:     networkStatusAnnotationValue,
 				},
 				Status: corev1.PodStatus{
 					PodIPs: []corev1.PodIP{{IP: "10.244.0.1"}},
@@ -1248,10 +1299,8 @@ var _ = Describe("Apply", func() {
 				_, err := clientset.CoordinationV1().Leases(kubevirtNamespace).Create(context.Background(), lease, metav1.CreateOptions{})
 				Expect(err).ToNot(HaveOccurred())
 				pod := &corev1.Pod{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      synchronizationControllerPodName,
-						Namespace: kubevirtNamespace,
-					},
+					Name:      synchronizationControllerPodName,
+					Namespace: kubevirtNamespace,
 					Status: corev1.PodStatus{
 						PodIPs: []corev1.PodIP{{IP: "10.244.0.1"}},
 					},
@@ -1273,10 +1322,8 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: routev1.RouteSpec{
 						Host: "cluster-a.example.com",
 					},
@@ -1305,10 +1352,8 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationIngressCache.Add(&networkingv1.Ingress{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: networkingv1.IngressSpec{
 						Rules: []networkingv1.IngressRule{
 							{Host: "cluster-b.example.com"},
@@ -1325,10 +1370,8 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationIngressCache.Add(&networkingv1.Ingress{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: networkingv1.IngressSpec{
 						Rules: []networkingv1.IngressRule{{}},
 					},
@@ -1350,10 +1393,8 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: corev1.ServiceSpec{
 						Ports: []corev1.ServicePort{
 							{Port: 9185, Protocol: corev1.ProtocolTCP},
@@ -1370,10 +1411,8 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: corev1.ServiceSpec{
 						Type: corev1.ServiceTypeLoadBalancer,
 						Ports: []corev1.ServicePort{
@@ -1398,10 +1437,8 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: corev1.ServiceSpec{
 						Type: corev1.ServiceTypeLoadBalancer,
 						Ports: []corev1.ServicePort{
@@ -1426,10 +1463,8 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: corev1.ServiceSpec{
 						Ports: []corev1.ServicePort{
 							{Name: "metrics", Port: 8443, Protocol: corev1.ProtocolTCP},
@@ -1447,11 +1482,9 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: routev1.RouteSpec{Host: "route-host.example.com"},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      routev1.RouteSpec{Host: "route-host.example.com"},
 					Status: routev1.RouteStatus{
 						Ingress: []routev1.RouteIngress{
 							{
@@ -1464,10 +1497,8 @@ var _ = Describe("Apply", func() {
 					},
 				})).To(Succeed())
 				Expect(stores.SynchronizationIngressCache.Add(&networkingv1.Ingress{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: networkingv1.IngressSpec{
 						Rules: []networkingv1.IngressRule{{Host: "ingress-host.example.com"}},
 					},
@@ -1482,19 +1513,15 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationIngressCache.Add(&networkingv1.Ingress{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: networkingv1.IngressSpec{
 						Rules: []networkingv1.IngressRule{{Host: "ingress-host.example.com"}},
 					},
 				})).To(Succeed())
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: corev1.ServiceSpec{
 						Ports: []corev1.ServicePort{{Port: 9185}},
 					},
@@ -1505,12 +1532,12 @@ var _ = Describe("Apply", func() {
 				Expect(kv.Status.SynchronizationAddresses).To(Equal([]string{"ingress-host.example.com:443"}))
 			})
 
-			DescribeTable("should report duplicate endpoints without repeating warnings when cache order changes", func(kind string, first, second interface{}) {
+			DescribeTable("should report duplicate endpoints without repeating warnings when cache order changes", func(kind string, first, second any) {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				kv.Status.SynchronizationAddresses = []string{"stale.example.com:443"}
 
-				store := &MockStore{list: []interface{}{second, first}}
+				store := &MockStore{list: []any{second, first}}
 				switch kind {
 				case "Routes":
 					reconciler.stores.SynchronizationRouteCache = store
@@ -1532,23 +1559,23 @@ var _ = Describe("Apply", func() {
 				Expect(reconciler.recorder.(*record.FakeRecorder).Events).To(Receive(ContainSubstring(util.ConditionReasonSynchronizationEndpointMisconfigured)))
 
 				By("reconciling with the same endpoints in the opposite cache order")
-				store.list = []interface{}{first, second}
+				store.list = []any{first, second}
 				Expect(reconciler.updateSynchronizationAddress()).To(Succeed())
 				Expect(kv.Status.SynchronizationAddresses).To(BeNil())
 				Expect(synchronizationEndpointCondition(kv).Message).To(Equal(message))
 				Expect(reconciler.recorder.(*record.FakeRecorder).Events).ToNot(Receive())
 			},
 				Entry("Routes", "Routes",
-					&routev1.Route{ObjectMeta: metav1.ObjectMeta{Name: "endpoint-1"}},
-					&routev1.Route{ObjectMeta: metav1.ObjectMeta{Name: "endpoint-2"}},
+					&routev1.Route{Name: "endpoint-1"},
+					&routev1.Route{Name: "endpoint-2"},
 				),
 				Entry("Ingresses", "Ingresses",
-					&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "endpoint-1"}},
-					&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "endpoint-2"}},
+					&networkingv1.Ingress{Name: "endpoint-1"},
+					&networkingv1.Ingress{Name: "endpoint-2"},
 				),
 				Entry("Services", "Services",
-					&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "endpoint-1"}},
-					&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "endpoint-2"}},
+					&corev1.Service{Name: "endpoint-1"},
+					&corev1.Service{Name: "endpoint-2"},
 				),
 			)
 
@@ -1569,15 +1596,13 @@ var _ = Describe("Apply", func() {
 				}
 				kv.Spec.Configuration.MigrationConfiguration = &v1.MigrationConfiguration{
 					DecentralizedLiveMigrationDatapath: &datapath,
-					CrossClusterNetwork:                pointer.P("kubevirt/crosscluster-cni"),
+					CrossClusterNetwork:                new("kubevirt/crosscluster-cni"),
 				}
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: routev1.RouteSpec{Host: "should-be-ignored.example.com"},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      routev1.RouteSpec{Host: "should-be-ignored.example.com"},
 					Status: routev1.RouteStatus{
 						Ingress: []routev1.RouteIngress{
 							{
@@ -1602,11 +1627,9 @@ var _ = Describe("Apply", func() {
 				}
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: routev1.RouteSpec{Host: "should-be-ignored.example.com"},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      routev1.RouteSpec{Host: "should-be-ignored.example.com"},
 					Status: routev1.RouteStatus{
 						Ingress: []routev1.RouteIngress{
 							{
@@ -1629,11 +1652,9 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: routev1.RouteSpec{Host: "spec-host.example.com"},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      routev1.RouteSpec{Host: "spec-host.example.com"},
 				})).To(Succeed())
 
 				err := reconciler.updateSynchronizationAddress()
@@ -1645,11 +1666,9 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: routev1.RouteSpec{Host: "rejected.example.com"},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      routev1.RouteSpec{Host: "rejected.example.com"},
 					Status: routev1.RouteStatus{
 						Ingress: []routev1.RouteIngress{
 							{
@@ -1674,11 +1693,9 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: routev1.RouteSpec{Host: "rejected.example.com"},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      routev1.RouteSpec{Host: "rejected.example.com"},
 					Status: routev1.RouteStatus{
 						Ingress: []routev1.RouteIngress{
 							{
@@ -1694,10 +1711,8 @@ var _ = Describe("Apply", func() {
 					},
 				})).To(Succeed())
 				Expect(stores.SynchronizationIngressCache.Add(&networkingv1.Ingress{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: networkingv1.IngressSpec{
 						Rules: []networkingv1.IngressRule{{Host: "ingress-fallback.example.com"}},
 					},
@@ -1712,17 +1727,13 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationRouteCache.Add(&routev1.Route{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: routev1.RouteSpec{},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      routev1.RouteSpec{},
 				})).To(Succeed())
 				Expect(stores.SynchronizationIngressCache.Add(&networkingv1.Ingress{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: networkingv1.IngressSpec{
 						Rules: []networkingv1.IngressRule{{Host: "ingress-fallback.example.com"}},
 					},
@@ -1737,19 +1748,15 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationIngressCache.Add(&networkingv1.Ingress{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: networkingv1.IngressSpec{
 						Rules: []networkingv1.IngressRule{{Host: ""}},
 					},
 				})).To(Succeed())
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: corev1.ServiceSpec{
 						Ports: []corev1.ServicePort{{Port: 9185}},
 					},
@@ -1764,11 +1771,9 @@ var _ = Describe("Apply", func() {
 				enableProxyWithoutCrossCluster()
 				createLeaseAndPod()
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: corev1.ServiceSpec{},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      corev1.ServiceSpec{},
 				})).To(Succeed())
 
 				err := reconciler.updateSynchronizationAddress()
@@ -1781,11 +1786,9 @@ var _ = Describe("Apply", func() {
 				createLeaseAndPod()
 				kv.Spec.SynchronizationPort = "7777"
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: corev1.ServiceSpec{},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      corev1.ServiceSpec{},
 				})).To(Succeed())
 
 				err := reconciler.updateSynchronizationAddress()
@@ -1798,10 +1801,8 @@ var _ = Describe("Apply", func() {
 				createLeaseAndPod()
 				kv.Spec.SynchronizationPort = "7777"
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
 					Spec: corev1.ServiceSpec{
 						Ports: []corev1.ServicePort{{Port: 8443}},
 					},
@@ -1817,11 +1818,9 @@ var _ = Describe("Apply", func() {
 				createLeaseAndPod()
 				kv.Spec.SynchronizationPort = "not-a-number"
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: corev1.ServiceSpec{},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      corev1.ServiceSpec{},
 				})).To(Succeed())
 
 				err := reconciler.updateSynchronizationAddress()
@@ -1838,11 +1837,9 @@ var _ = Describe("Apply", func() {
 				createLeaseAndPod()
 				kv.Spec.SynchronizationPort = "70000"
 				Expect(stores.SynchronizationServiceCache.Add(&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "virt-synchronization-controller",
-						Namespace: kubevirtNamespace,
-					},
-					Spec: corev1.ServiceSpec{},
+					Name:      "virt-synchronization-controller",
+					Namespace: kubevirtNamespace,
+					Spec:      corev1.ServiceSpec{},
 				})).To(Succeed())
 
 				err := reconciler.updateSynchronizationAddress()

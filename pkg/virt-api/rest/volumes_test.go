@@ -36,7 +36,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/ghttp"
 	"go.uber.org/mock/gomock"
-	k8sv1 "k8s.io/api/core/v1"
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -48,6 +48,7 @@ import (
 	"kubevirt.io/kubevirt/pkg/libvmi"
 	libvmistatus "kubevirt.io/kubevirt/pkg/libvmi/status"
 	"kubevirt.io/kubevirt/pkg/pointer"
+	storagetypes "kubevirt.io/kubevirt/pkg/storage/types"
 	"kubevirt.io/kubevirt/pkg/testutils"
 	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
 )
@@ -62,10 +63,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 		app        *SubresourceAPIApp
 
 		kv = &v1.KubeVirt{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "kubevirt",
-				Namespace: "kubevirt",
-			},
+			Name:      "kubevirt",
+			Namespace: "kubevirt",
 			Spec: v1.KubeVirtSpec{
 				Configuration: v1.KubeVirtConfiguration{
 					DeveloperConfiguration: &v1.DeveloperConfiguration{},
@@ -175,7 +174,7 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 
 					if addOpts != nil {
 						vmClient.EXPECT().PatchStatus(context.Background(), vm.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-							func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions) (interface{}, interface{}) {
+							func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions) (any, any) {
 								//check that dryRun option has been propagated to patch request
 								Expect(opts.DryRun).To(BeEquivalentTo(addOpts.DryRun))
 								return patchedVM, nil
@@ -183,7 +182,7 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 						app.VMAddVolumeRequestHandler(request, response)
 					} else {
 						vmClient.EXPECT().PatchStatus(context.Background(), vm.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-							func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions) (interface{}, interface{}) {
+							func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions) (any, any) {
 								//check that dryRun option has been propagated to patch request
 								Expect(opts.DryRun).To(BeEquivalentTo(removeOpts.DryRun))
 								return patchedVM, nil
@@ -193,7 +192,7 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 				} else {
 					if addOpts != nil {
 						vmClient.EXPECT().Patch(context.Background(), vm.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-							func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions, _ ...string) (interface{}, interface{}) {
+							func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions, _ ...string) (any, any) {
 								//check that dryRun option has been propagated to patch request
 								Expect(opts.DryRun).To(BeEquivalentTo(addOpts.DryRun))
 								return vm, nil
@@ -201,7 +200,7 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 						app.VMAddVolumeRequestHandler(request, response)
 					} else {
 						vmClient.EXPECT().Patch(context.Background(), vm.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-							func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions, _ ...string) (interface{}, interface{}) {
+							func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions, _ ...string) (any, any) {
 								//check that dryRun option has been propagated to patch request
 								Expect(opts.DryRun).To(BeEquivalentTo(removeOpts.DryRun))
 								return vm, nil
@@ -213,7 +212,7 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 				vmiClient.EXPECT().Get(context.Background(), vmi.Name, metav1.GetOptions{}).Return(vmi, nil).AnyTimes()
 				if addOpts != nil {
 					vmiClient.EXPECT().Patch(context.Background(), vmi.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-						func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions, _ ...string) (interface{}, interface{}) {
+						func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions, _ ...string) (any, any) {
 							//check that dryRun option has been propagated to patch request
 							Expect(opts.DryRun).To(BeEquivalentTo(addOpts.DryRun))
 							return vmi, nil
@@ -221,7 +220,7 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 					app.VMIAddVolumeRequestHandler(request, response)
 				} else {
 					vmiClient.EXPECT().Patch(context.Background(), vmi.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(
-						func(ctx context.Context, name string, patchType types.PatchType, body interface{}, opts metav1.PatchOptions, _ ...string) (interface{}, interface{}) {
+						func(ctx context.Context, name string, patchType types.PatchType, body any, opts metav1.PatchOptions, _ ...string) (any, any) {
 							//check that dryRun option has been propagated to patch request
 							Expect(opts.DryRun).To(BeEquivalentTo(removeOpts.DryRun))
 							return vmi, nil
@@ -350,7 +349,7 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 				Kind:       "VirtualMachine",
 				Name:       request.PathParameter("name"),
 				UID:        types.UID("1234"),
-				Controller: pointer.P(true),
+				Controller: new(true),
 			},
 		}
 
@@ -394,6 +393,60 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 		}, http.StatusAccepted, featuregate.HotplugVolumesGate, featuregate.DeclarativeHotplugVolumesGate),
 	)
 
+	DescribeTable("should block ephemeral disk changes while an external transaction is prepared", func(volumeRequest *v1.VirtualMachineVolumeRequest) {
+		vmi := api.NewMinimalVMI(testVMName)
+		vmi.Namespace = metav1.NamespaceDefault
+		vmi.Status.Phase = v1.Running
+		vmi.Annotations = map[string]string{storagetypes.OverlaySnapshotReferenceAnnotation: "prepared-transaction"}
+		vmi.Spec.UtilityVolumes = []v1.UtilityVolume{{Name: "scratch", Type: pointer.P(v1.SnapshotOverlay)}}
+		vmiClient.EXPECT().Get(context.Background(), vmi.Name, metav1.GetOptions{}).Return(vmi, nil)
+		status := app.vmiVolumePatch(vmi.Name, vmi.Namespace, volumeRequest)
+		Expect(status).To(HaveOccurred())
+		Expect(status.ErrStatus.Code).To(Equal(int32(http.StatusConflict)))
+	},
+		Entry("remove before overlay condition arrives", &v1.VirtualMachineVolumeRequest{RemoveVolumeOptions: &v1.RemoveVolumeOptions{Name: "data"}}),
+		Entry("add during overlay recovery", &v1.VirtualMachineVolumeRequest{AddVolumeOptions: &v1.AddVolumeOptions{Name: "data"}}),
+	)
+	DescribeTable("should ignore an overlay annotation without controller-managed overlay state", func(externalEnabled bool) {
+		if externalEnabled {
+			enableFeatureGates(featuregate.ExternalVMSnapshotGate)
+		}
+		vmi := libvmi.New(libvmi.WithName(testVMName), libvmi.WithNamespace(metav1.NamespaceDefault), libvmi.WithPersistentVolumeClaim("data", "data-pvc"))
+		vmi.Status.Phase = v1.Running
+		vmi.Spec.Volumes[0].PersistentVolumeClaim.Hotpluggable = true
+		vmi.Annotations = map[string]string{storagetypes.OverlaySnapshotReferenceAnnotation: "not-an-overlay-transaction"}
+		vmiClient.EXPECT().Get(context.Background(), vmi.Name, metav1.GetOptions{}).Return(vmi, nil)
+		vmiClient.EXPECT().Patch(context.Background(), vmi.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).Return(vmi, nil)
+		Expect(app.vmiVolumePatch(vmi.Name, vmi.Namespace, &v1.VirtualMachineVolumeRequest{RemoveVolumeOptions: &v1.RemoveVolumeOptions{Name: "data"}})).To(Succeed())
+	},
+		Entry("with the gate disabled", false),
+		Entry("with the gate enabled", true),
+	)
+	It("should allow an ephemeral disk patch after an unrelated VMI status update", func() {
+		vmi := libvmi.New(libvmi.WithName(testVMName), libvmi.WithNamespace(metav1.NamespaceDefault), libvmi.WithPersistentVolumeClaim("data", "data-pvc"))
+		vmi.UID, vmi.ResourceVersion = "vmi-uid", "42"
+		vmi.Status.Phase = v1.Running
+		vmi.Spec.Volumes[0].PersistentVolumeClaim.Hotpluggable = true
+		vmiClient.EXPECT().Get(context.Background(), vmi.Name, metav1.GetOptions{}).Return(vmi, nil)
+		vmiClient.EXPECT().Patch(context.Background(), vmi.Name, types.JSONPatchType, gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ string, _ types.PatchType, payload []byte, _ metav1.PatchOptions, _ ...string) (*v1.VirtualMachineInstance, error) {
+			current := vmi.DeepCopy()
+			current.ResourceVersion = "43"
+			current.Status.NodeName = "node"
+			encoded, err := json.Marshal(current)
+			Expect(err).ToNot(HaveOccurred())
+			diskPatch, err := jsonpatch.DecodePatch(payload)
+			Expect(err).ToNot(HaveOccurred())
+			updated, err := diskPatch.Apply(encoded)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(json.Unmarshal(updated, current)).To(Succeed())
+			Expect(current.Spec.Volumes).To(BeEmpty())
+			Expect(current.Spec.Domain.Devices.Disks).To(BeEmpty())
+			Expect(current.Status.NodeName).To(Equal("node"))
+			return current, nil
+		})
+		Expect(app.vmiVolumePatch(vmi.Name, vmi.Namespace, &v1.VirtualMachineVolumeRequest{RemoveVolumeOptions: &v1.RemoveVolumeOptions{Name: "data"}})).To(Succeed())
+	})
+
 	DescribeTable("Should generate expected vmi patch", func(volumeRequest *v1.VirtualMachineVolumeRequest, expectedPatchSet *patch.PatchSet) {
 
 		vmi := api.NewMinimalVMI(request.PathParameter("name"))
@@ -404,11 +457,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 		})
 		vmi.Spec.Volumes = append(vmi.Spec.Volumes, v1.Volume{
 			Name: "existingvol",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: "testpvcdiskclaim",
-				}},
-			},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "testpvcdiskclaim"},
 		})
 
 		patch, err := generateVolumeRequestPatchVMI(&vmi.Spec, volumeRequest)
@@ -429,21 +479,15 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			patch.New(
 				patch.WithTest("/spec/volumes", []v1.Volume{{
 					Name: "existingvol",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testpvcdiskclaim"},
 				}}),
 				patch.WithTest("/spec/domain/devices/disks", []v1.Disk{{Name: "existingvol"}}),
 				patch.WithReplace("/spec/volumes", []v1.Volume{
 					{
 						Name: "existingvol",
-						VolumeSource: v1.VolumeSource{
-							PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-								ClaimName: "testpvcdiskclaim",
-							}},
-						},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testpvcdiskclaim"},
 					},
 					{Name: "vol1"},
 				}),
@@ -459,11 +503,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			patch.New(
 				patch.WithTest("/spec/volumes", []v1.Volume{{
 					Name: "existingvol",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testpvcdiskclaim"},
 				}}),
 				patch.WithTest("/spec/domain/devices/disks", []v1.Disk{{Name: "existingvol"}}),
 				patch.WithReplace("/spec/volumes", []v1.Volume{}),
@@ -630,11 +671,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 		})
 		vm.Spec.Template.Spec.Volumes = append(vm.Spec.Template.Spec.Volumes, v1.Volume{
 			Name: "existingvol",
-			VolumeSource: v1.VolumeSource{
-				PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-					ClaimName: "testpvcdiskclaim",
-				}},
-			},
+			PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+				ClaimName: "testpvcdiskclaim"},
 		})
 
 		patch, err := generateVolumeRequestPatchVM(&vm.Spec.Template.Spec, volumeRequest)
@@ -655,21 +693,15 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			patch.New(
 				patch.WithTest("/spec/template/spec/volumes", []v1.Volume{{
 					Name: "existingvol",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testpvcdiskclaim"},
 				}}),
 				patch.WithTest("/spec/template/spec/domain/devices/disks", []v1.Disk{{Name: "existingvol"}}),
 				patch.WithReplace("/spec/template/spec/volumes", []v1.Volume{
 					{
 						Name: "existingvol",
-						VolumeSource: v1.VolumeSource{
-							PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-								ClaimName: "testpvcdiskclaim",
-							}},
-						},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "testpvcdiskclaim"},
 					},
 					{Name: "vol1"},
 				}),
@@ -685,11 +717,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			patch.New(
 				patch.WithTest("/spec/template/spec/volumes", []v1.Volume{{
 					Name: "existingvol",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "testpvcdiskclaim",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "testpvcdiskclaim"},
 				}}),
 				patch.WithTest("/spec/template/spec/domain/devices/disks", []v1.Disk{{Name: "existingvol"}}),
 				patch.WithReplace("/spec/template/spec/volumes", []v1.Volume{}),
@@ -717,10 +746,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			[]v1.Volume{
 				{
 					Name: "vol1",
-					VolumeSource: v1.VolumeSource{
-						DataVolume: &v1.DataVolumeSource{
-							Name: "dv1",
-						},
+					DataVolume: &v1.DataVolumeSource{
+						Name: "dv1",
 					},
 				},
 			},
@@ -740,10 +767,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			[]v1.Volume{
 				{
 					Name: "vol1",
-					VolumeSource: v1.VolumeSource{
-						DataVolume: &v1.DataVolumeSource{
-							Name: "dv1",
-						},
+					DataVolume: &v1.DataVolumeSource{
+						Name: "dv1",
 					},
 				},
 			},
@@ -754,20 +779,16 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 					Name: "pvc1",
 					Disk: &v1.Disk{},
 					VolumeSource: &v1.HotplugVolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "pvc1",
-						}},
+						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+							ClaimName: "pvc1"},
 					},
 				},
 			},
 			[]v1.Volume{
 				{
 					Name: "vol1",
-					VolumeSource: v1.VolumeSource{
-						PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{PersistentVolumeClaimVolumeSource: k8sv1.PersistentVolumeClaimVolumeSource{
-							ClaimName: "pvc1",
-						}},
-					},
+					PersistentVolumeClaim: &v1.PersistentVolumeClaimVolumeSource{
+						ClaimName: "pvc1"},
 				},
 			},
 			"Unable to add volume source [pvc1] because it already exists"),
@@ -788,10 +809,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			[]v1.Volume{
 				{
 					Name: "vol1",
-					VolumeSource: v1.VolumeSource{
-						DataVolume: &v1.DataVolumeSource{
-							Name: "dv1",
-						},
+					DataVolume: &v1.DataVolumeSource{
+						Name: "dv1",
 					},
 				},
 			},
@@ -804,10 +823,8 @@ var _ = Describe("Add/Remove Volume Subresource api", func() {
 			},
 			[]v1.Volume{
 				{
-					Name: "cloudinitdisk",
-					VolumeSource: v1.VolumeSource{
-						CloudInitNoCloud: &v1.CloudInitNoCloudSource{},
-					},
+					Name:             "cloudinitdisk",
+					CloudInitNoCloud: &v1.CloudInitNoCloudSource{},
 				},
 			},
 			"Unable to remove volume [cloudinitdisk] because it is not hotpluggable"),

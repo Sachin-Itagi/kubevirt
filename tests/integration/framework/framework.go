@@ -2,7 +2,9 @@ package framework
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -12,7 +14,7 @@ import (
 
 	k8sv1 "k8s.io/api/core/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -26,6 +28,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/kubecli"
@@ -50,6 +53,7 @@ const (
 	launcherSubGID      = 107
 	controllerWorkers   = 3
 	namespaceSuffixLen  = 8
+	startupTimeout      = time.Minute
 	// Allow time for cold CRD watch caches to initialize on slower CI workers.
 	namespaceCleanupTimeout  = time.Minute
 	namespaceCleanupInterval = 100 * time.Millisecond
@@ -59,8 +63,25 @@ const (
 	testNodeMaxPods = "110"
 )
 
+var configureLoggingOnce sync.Once
+
+// Option configures a Framework before startup.
+type Option func(*Framework)
+
+// WithKubeVirtConfig configures the VM and VMI controllers before startup.
+// A nil configuration leaves the current configuration unchanged.
+func WithKubeVirtConfig(config *v1.KubeVirtConfiguration) Option {
+	return func(f *Framework) {
+		if config == nil {
+			return
+		}
+		f.kvConfig = config.DeepCopy()
+	}
+}
+
 type Framework struct {
 	env           *envtest.Environment
+	restConfig    *rest.Config
 	virtClient    kubecli.KubevirtClient
 	k8sClient     kubernetes.Interface
 	dynamicClient dynamic.Interface
@@ -68,23 +89,40 @@ type Framework struct {
 	vmController  *vm.Controller
 	vmiController *vmi.Controller
 
-	podSimulator *PodSimulator
+	podSimulator    *PodSimulator
+	kvConfig        *v1.KubeVirtConfiguration
+	webhooksEnabled bool
+	webhookServer   *http.Server
+	webhookDone     chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
 
-func New() *Framework {
+func New(opts ...Option) *Framework {
 	GinkgoHelper()
+	configureLoggingOnce.Do(func() {
+		// Envtest uses this logger for control plane startup and CRD installation diagnostics.
+		ctrllog.SetLogger(GinkgoLogr)
+	})
 	crds, err := loadCRDs()
 	Expect(err).NotTo(HaveOccurred(), "failed to load CRDs")
-	return &Framework{
+	f := &Framework{
 		env: &envtest.Environment{
 			CRDs:               crds,
 			UseExistingCluster: new(bool),
 		},
+		kvConfig:        &v1.KubeVirtConfiguration{},
+		webhooksEnabled: true,
 	}
+	for _, opt := range opts {
+		opt(f)
+	}
+	if f.webhooksEnabled {
+		f.configureWebhooks()
+	}
+	return f
 }
 
 func (f *Framework) Start(ctx context.Context) {
@@ -96,11 +134,16 @@ func (f *Framework) Start(ctx context.Context) {
 	Expect(err).NotTo(HaveOccurred(), "failed to start envtest")
 
 	f.initClients(cfg)
-	f.createSeedData()
+	f.restConfig = rest.CopyConfig(cfg)
+	// Startup must be bounded even when the shared framework has a background
+	// lifetime context. Canceling startup must not stop the running controllers.
+	startupCtx, cancelStartup := context.WithTimeout(f.ctx, startupTimeout)
+	defer cancelStartup()
+	f.createSeedData(startupCtx)
 
 	factory := controller.NewKubeInformerFactory(f.virtClient.RestClient(), f.virtClient, f.k8sClient, nil, testNamespace)
 
-	clusterConfig, _, _ := testutils.NewFakeClusterConfigUsingKVConfig(&v1.KubeVirtConfiguration{})
+	clusterConfig, _, _ := testutils.NewFakeClusterConfigUsingKVConfig(f.kvConfig)
 	// A nil Events channel discards events, including during controller shutdown.
 	recorder := new(record.FakeRecorder)
 
@@ -115,7 +158,12 @@ func (f *Framework) Start(ctx context.Context) {
 		syncs = append(syncs, informer.HasSynced)
 		f.wg.Go(func() { informer.RunWithContext(f.ctx) })
 	}
-	Expect(cache.WaitForCacheSync(f.ctx.Done(), syncs...)).To(BeTrue(), "failed to sync informer caches")
+	Expect(cache.WaitForCacheSync(startupCtx.Done(), syncs...)).To(BeTrue(), "failed to sync informer caches")
+
+	if f.webhooksEnabled {
+		f.startWebhookServer(clusterConfig, factory)
+		f.waitForWebhookAdmission()
+	}
 
 	f.wg.Go(func() { f.vmiController.Run(controllerWorkers, f.ctx.Done()) })
 	f.wg.Go(func() { f.vmController.Run(controllerWorkers, f.ctx.Done()) })
@@ -131,9 +179,14 @@ func (f *Framework) Stop() {
 		f.podSimulator.Stop()
 	}
 	f.wg.Wait()
-	if f.env != nil {
-		Expect(f.env.Stop()).To(Succeed())
+	var webhookErr, envErr error
+	if f.webhookServer != nil {
+		webhookErr = f.stopWebhookServer()
 	}
+	if f.env != nil {
+		envErr = f.env.Stop()
+	}
+	Expect(errors.Join(webhookErr, envErr)).NotTo(HaveOccurred(), "failed to stop integration framework")
 }
 
 func (f *Framework) VirtClient() kubecli.KubevirtClient {
@@ -144,17 +197,22 @@ func (f *Framework) K8sClient() kubernetes.Interface {
 	return f.k8sClient
 }
 
+// RESTConfig returns a copy for constructing additional clients after Start.
+func (f *Framework) RESTConfig() *rest.Config {
+	return rest.CopyConfig(f.restConfig)
+}
+
 func (f *Framework) CreateNamespace(ctx context.Context) string {
 	GinkgoHelper()
 	ns := fmt.Sprintf("test-%s", rand.String(namespaceSuffixLen))
 	_, err := f.virtClient.CoreV1().Namespaces().Create(ctx, &k8sv1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: ns},
+		Name: ns,
 	}, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("failed to create namespace %s", ns))
 	DeferCleanup(func(ctx SpecContext) {
 		Expect(f.cleanupNamespace(ns)).To(Succeed())
 		_, err := f.virtClient.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
-		Expect(err).To(MatchError(errors.IsNotFound, "IsNotFound"))
+		Expect(err).To(MatchError(k8serrors.IsNotFound, "IsNotFound"))
 		vms, err := f.virtClient.VirtualMachine(ns).List(ctx, metav1.ListOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(vms.Items).To(BeEmpty())
@@ -173,7 +231,7 @@ func (f *Framework) CreateNamespace(ctx context.Context) string {
 func (f *Framework) cleanupNamespace(ns string) error {
 	ctx, cancel := context.WithTimeout(f.ctx, namespaceCleanupTimeout)
 	defer cancel()
-	if err := f.virtClient.CoreV1().Namespaces().Delete(ctx, ns, metav1.DeleteOptions{}); err != nil && !errors.IsNotFound(err) {
+	if err := f.virtClient.CoreV1().Namespaces().Delete(ctx, ns, metav1.DeleteOptions{}); err != nil && !k8serrors.IsNotFound(err) {
 		return fmt.Errorf("deleting namespace %s: %w", ns, err)
 	}
 	resources, err := f.k8sClient.Discovery().ServerPreferredNamespacedResources()
@@ -187,14 +245,14 @@ func (f *Framework) cleanupNamespace(ns string) error {
 		return fmt.Errorf("cleaning resources in namespace %s: %w", ns, err)
 	}
 	nsObj, err := f.virtClient.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
-	if errors.IsNotFound(err) {
+	if k8serrors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("getting namespace %s after deletion: %w", ns, err)
 	}
 	nsObj.Spec.Finalizers = nil
-	if _, err = f.virtClient.CoreV1().Namespaces().Finalize(ctx, nsObj, metav1.UpdateOptions{}); err != nil && !errors.IsNotFound(err) {
+	if _, err = f.virtClient.CoreV1().Namespaces().Finalize(ctx, nsObj, metav1.UpdateOptions{}); err != nil && !k8serrors.IsNotFound(err) {
 		return fmt.Errorf("finalizing namespace %s: %w", ns, err)
 	}
 	return nil
@@ -228,7 +286,7 @@ func cleanupResource(ctx context.Context, api dynamic.ResourceInterface) (bool, 
 	}
 	for _, object := range objects.Items {
 		err = api.Delete(ctx, object.GetName(), metav1.DeleteOptions{GracePeriodSeconds: new(int64)})
-		if err != nil && !errors.IsNotFound(err) {
+		if err != nil && !k8serrors.IsNotFound(err) {
 			return false, err
 		}
 		if len(object.GetFinalizers()) > 0 {
@@ -237,7 +295,7 @@ func cleanupResource(ctx context.Context, api dynamic.ResourceInterface) (bool, 
 				return false, err
 			}
 			_, err = api.Patch(ctx, object.GetName(), types.JSONPatchType, payload, metav1.PatchOptions{})
-			if err != nil && !errors.IsNotFound(err) {
+			if err != nil && !k8serrors.IsNotFound(err) {
 				return false, err
 			}
 		}
@@ -304,33 +362,35 @@ func buildVMIController(
 		workqueue.DefaultTypedControllerRateLimiter[string](),
 		workqueue.TypedRateLimitingQueueConfig[string]{Name: "envtest-vmi"},
 	)
-	ctrl, err := vmi.NewController(
-		queue,
-		templateService,
-		factory.VMI(),
-		factory.VirtualMachine(),
-		factory.KubeVirtPod(),
-		factory.PersistentVolumeClaim(),
-		factory.VirtualMachineInstanceMigration(),
-		factory.StorageClass(),
-		recorder,
-		virtClient,
-		factory.DummyDataVolume(),
-		factory.DummyStorageProfile(),
-		factory.DummyCDI(),
-		factory.DummyCDIConfig(),
-		factory.KubeVirt(),
-		clusterConfig,
-		&noopTopologyHinter{},
-		&noopAnnotationsGenerator{},
-		&noopStorageAnnotationsGenerator{},
-		noopStatusUpdater,
-		noopSpecValidator,
-		&noopMigrationEvaluator{},
-		&noopVsockAllocator{},
-		nil,
-		nil,
-	)
+	ctrl, err := vmi.NewController(vmi.ControllerConfig{
+		Queue:           queue,
+		Client:          virtClient,
+		Recorder:        recorder,
+		ClusterConfig:   clusterConfig,
+		TemplateService: templateService,
+		Informers: vmi.Informers{
+			VMI:            factory.VMI(),
+			VM:             factory.VirtualMachine(),
+			Pod:            factory.KubeVirtPod(),
+			PVC:            factory.PersistentVolumeClaim(),
+			Migration:      factory.VirtualMachineInstanceMigration(),
+			StorageClass:   factory.StorageClass(),
+			DataVolume:     factory.DummyDataVolume(),
+			StorageProfile: factory.DummyStorageProfile(),
+			CDI:            factory.DummyCDI(),
+			CDIConfig:      factory.DummyCDIConfig(),
+			KubeVirt:       factory.KubeVirt(),
+		},
+		Network: vmi.NetworkDependencies{
+			AnnotationsGenerator: &noopAnnotationsGenerator{},
+			StatusUpdater:        stubNetVMIStatusUpdater{},
+			SpecValidator:        noopSpecValidator,
+			MigrationEvaluator:   &noopMigrationEvaluator{},
+		},
+		StorageAnnotationsGenerator: &noopStorageAnnotationsGenerator{},
+		TopologyHinter:              &noopTopologyHinter{},
+		VsockAllocator:              &noopVsockAllocator{},
+	})
 	Expect(err).NotTo(HaveOccurred(), "failed to create VMI controller")
 	return ctrl
 }
@@ -368,19 +428,19 @@ func buildVMController(
 	return ctrl
 }
 
-func (f *Framework) createSeedData() {
+func (f *Framework) createSeedData(ctx context.Context) {
 	GinkgoHelper()
 	for _, ns := range []string{"default", testNamespace} {
-		_, err := f.virtClient.CoreV1().Namespaces().Create(f.ctx, &k8sv1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: ns},
+		_, err := f.virtClient.CoreV1().Namespaces().Create(ctx, &k8sv1.Namespace{
+			Name: ns,
 		}, metav1.CreateOptions{})
-		if err != nil && !errors.IsAlreadyExists(err) {
+		if err != nil && !k8serrors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred(), fmt.Sprintf("failed to create namespace %s", ns))
 		}
 	}
 
-	_, err := f.virtClient.CoreV1().Nodes().Create(f.ctx, &k8sv1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: testNodeName},
+	_, err := f.virtClient.CoreV1().Nodes().Create(ctx, &k8sv1.Node{
+		Name: testNodeName,
 		Status: k8sv1.NodeStatus{
 			Conditions: []k8sv1.NodeCondition{
 				{

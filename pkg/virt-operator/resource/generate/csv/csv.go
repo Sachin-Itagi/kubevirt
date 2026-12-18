@@ -22,8 +22,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/coreos/go-semver/semver"
-	csvv1 "github.com/operator-framework/operator-lifecycle-manager/pkg/api/apis/operators/v1alpha1"
+	semver "github.com/blang/semver/v4"
+	"github.com/operator-framework/api/pkg/lib/version"
+	csvv1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -31,7 +32,6 @@ import (
 
 	virtv1 "kubevirt.io/api/core/v1"
 
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/components"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/rbac"
 )
@@ -79,7 +79,7 @@ type csvPermissions struct {
 
 type csvDeployments struct {
 	Name string                `json:"name"`
-	Spec appsv1.DeploymentSpec `json:"spec,omitempty"`
+	Spec appsv1.DeploymentSpec `json:"spec"`
 }
 
 type csvStrategySpec struct {
@@ -179,7 +179,7 @@ func NewClusterServiceVersion(data *NewClusterServiceVersionData) (*csvv1.Cluste
 	imageVersion := components.AddVersionSeparatorPrefix(data.OperatorImageVersion)
 
 	if data.Replicas > 0 && *deployment.Spec.Replicas != int32(data.Replicas) {
-		deployment.Spec.Replicas = pointer.P(int32(data.Replicas))
+		deployment.Spec.Replicas = new(int32(data.Replicas))
 	}
 
 	clusterRules := rbac.NewOperatorClusterRole().Rules
@@ -211,6 +211,16 @@ func NewClusterServiceVersion(data *NewClusterServiceVersionData) (*csvv1.Cluste
 		return nil, err
 	}
 
+	var installStrategySpec csvv1.StrategyDetailsDeployment
+	if err := json.Unmarshal(strategySpecJsonBytes, &installStrategySpec); err != nil {
+		return nil, err
+	}
+
+	csvVersion, err := semver.Parse(data.CsvVersion)
+	if err != nil {
+		return nil, err
+	}
+
 	almExampleFmt := `
       [
         {
@@ -229,32 +239,28 @@ func NewClusterServiceVersion(data *NewClusterServiceVersionData) (*csvv1.Cluste
 	almExample := fmt.Sprintf(almExampleFmt, virtv1.ApiLatestVersion)
 
 	return &csvv1.ClusterServiceVersion{
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "ClusterServiceVersion",
-			APIVersion: "operators.coreos.com/v1alpha1",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "kubevirtoperator." + data.CsvVersion,
-			Namespace: data.Namespace,
-			Annotations: map[string]string{
+		Kind:       "ClusterServiceVersion",
+		APIVersion: "operators.coreos.com/v1alpha1",
+		Name:       "kubevirtoperator." + data.CsvVersion,
+		Namespace:  data.Namespace,
+		Annotations: map[string]string{
 
-				"capabilities":   "Seamless Upgrades",
-				"categories":     "OpenShift Optional",
-				"containerImage": data.DockerPrefix + "/virt-operator" + imageVersion,
-				"createdAt":      data.CreatedAtTimestamp,
-				"repository":     "https://github.com/kubevirt/kubevirt",
-				"certified":      "false",
-				"support":        "KubeVirt",
-				"alm-examples":   almExample,
-				"description":    "Creates and maintains KubeVirt deployments",
-			},
+			"capabilities":   "Seamless Upgrades",
+			"categories":     "OpenShift Optional",
+			"containerImage": data.DockerPrefix + "/virt-operator" + imageVersion,
+			"createdAt":      data.CreatedAtTimestamp,
+			"repository":     "https://github.com/kubevirt/kubevirt",
+			"certified":      "false",
+			"support":        "KubeVirt",
+			"alm-examples":   almExample,
+			"description":    "Creates and maintains KubeVirt deployments",
 		},
 
 		Spec: csvv1.ClusterServiceVersionSpec{
 			DisplayName: "KubeVirt",
 			Description: description,
 			Keywords:    []string{"KubeVirt", "Virtualization"},
-			Version:     *semver.New(data.CsvVersion),
+			Version:     version.OperatorVersion{Version: csvVersion},
 			Maturity:    "alpha",
 			Replaces:    data.ReplacesCsvVersion,
 			Maintainers: []csvv1.Maintainer{{
@@ -307,8 +313,8 @@ func NewClusterServiceVersion(data *NewClusterServiceVersionData) (*csvv1.Cluste
 				},
 			},
 			InstallStrategy: csvv1.NamedInstallStrategy{
-				StrategyName:    "deployment",
-				StrategySpecRaw: json.RawMessage(strategySpecJsonBytes),
+				StrategyName: "deployment",
+				StrategySpec: installStrategySpec,
 			},
 			CustomResourceDefinitions: csvv1.CustomResourceDefinitions{
 

@@ -39,7 +39,7 @@ var _ = Describe("Validating VMIPreset Admitter", func() {
 	vmiPresetAdmitter := &VMIPresetAdmitter{}
 
 	DescribeTable("should reject documents containing unknown or missing fields for", func(data string, validationResult string, gvr metav1.GroupVersionResource, review func(ctx context.Context, ar *admissionv1.AdmissionReview) *admissionv1.AdmissionResponse) {
-		input := map[string]interface{}{}
+		input := map[string]any{}
 		json.Unmarshal([]byte(data), &input)
 
 		ar := &admissionv1.AdmissionReview{
@@ -70,11 +70,9 @@ var _ = Describe("Validating VMIPreset Admitter", func() {
 		Expect(json.Unmarshal(vmiDomainByte, &vmiPDomain)).To(Succeed())
 
 		vmiPDomain.Devices.Disks = append(vmiPDomain.Devices.Disks, v1.Disk{
-			Name: "testdisk",
-			DiskDevice: v1.DiskDevice{
-				Disk:  &v1.DiskTarget{},
-				CDRom: &v1.CDRomTarget{},
-			},
+			Name:  "testdisk",
+			Disk:  &v1.DiskTarget{},
+			CDRom: &v1.CDRomTarget{},
 		})
 		vmiPreset := &v1.VirtualMachineInstancePreset{
 			Spec: v1.VirtualMachineInstancePresetSpec{

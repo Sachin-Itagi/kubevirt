@@ -20,10 +20,9 @@
 package libvmi
 
 import (
+	"crypto/rand"
 	"strings"
 
-	k8smetav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "kubevirt.io/api/core/v1"
@@ -58,19 +57,15 @@ func randName() string {
 	const randomPostfixLen = 5
 	const prefix = "testvmi-"
 	const xLen = validation.DNS1035LabelMaxLength - randomPostfixLen - len(prefix) - 1
-	return prefix + rand.String(randomPostfixLen) + "-" + strings.Repeat("x", xLen)
+	return prefix + strings.ToLower(rand.Text()[:randomPostfixLen]) + "-" + strings.Repeat("x", xLen)
 }
 
 func baseVmi(name string) *v1.VirtualMachineInstance {
 	vmi := &v1.VirtualMachineInstance{
-		ObjectMeta: k8smetav1.ObjectMeta{
-			Name: name,
-		},
-		TypeMeta: k8smetav1.TypeMeta{
-			APIVersion: v1.GroupVersion.String(),
-			Kind:       "VirtualMachineInstance",
-		},
-		Spec: v1.VirtualMachineInstanceSpec{Domain: v1.DomainSpec{}},
+		Name:       name,
+		APIVersion: v1.GroupVersion.String(),
+		Kind:       "VirtualMachineInstance",
+		Spec:       v1.VirtualMachineInstanceSpec{Domain: v1.DomainSpec{}},
 	}
 
 	for _, opt := range defaultOptions {

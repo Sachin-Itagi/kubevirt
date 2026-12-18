@@ -40,7 +40,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	virtv1 "kubevirt.io/api/core/v1"
 	exportv1 "kubevirt.io/api/export/v1"
 	instancetypev1beta1 "kubevirt.io/api/instancetype/v1beta1"
@@ -239,7 +239,7 @@ var _ = Describe("Backup source", func() {
 				},
 			},
 			Status: &backupv1.VirtualMachineBackupStatus{
-				Type:            backupv1.Full,
+				StartTimestamp:  new(metav1.Now()),
 				Conditions:      conditions,
 				IncludedVolumes: includedVolumes,
 				CheckpointName:  checkpointName,
@@ -286,7 +286,7 @@ var _ = Describe("Backup source", func() {
 		testVMExport := createBackupVMExport()
 		vmBackup := createTestVMBackup(
 			[]metav1.Condition{{Type: string(backupv1.ConditionProgressing), Status: metav1.ConditionTrue}},
-			[]backupv1.BackupVolumeInfo{{VolumeName: testBackupVolumeName}},
+			[]backupv1.BackupVolumeInfo{{VolumeName: testBackupVolumeName, Type: backupv1.Full}},
 			pointer.P(testBackupCheckpointName),
 		)
 		addTestVMI("test-vm")
@@ -347,11 +347,11 @@ var _ = Describe("Backup source", func() {
 
 		Expect(pod.Spec.Containers[0].Env).To(ContainElements(
 			k8sv1.EnvVar{Name: "BACKUP_NBD_SOCKET", Value: nbdSocketPath},
-			k8sv1.EnvVar{Name: "BACKUP_TYPE", Value: string(backupv1.Full)},
 			k8sv1.EnvVar{Name: "BACKUP_CHECKPOINT", Value: testBackupCheckpointName},
 			k8sv1.EnvVar{Name: "BACKUP0_BACKUP_PATH", Value: testBackupVolumeName},
 			k8sv1.EnvVar{Name: "BACKUP0_DATA_URI", Value: backupDataURI(testBackupVolumeName)},
 			k8sv1.EnvVar{Name: "BACKUP0_MAP_URI", Value: backupMapURI(testBackupVolumeName)},
+			k8sv1.EnvVar{Name: "BACKUP0_TYPE", Value: string(backupv1.Full)},
 		))
 		testutils.ExpectEvent(recorder, serviceCreatedEvent)
 	})
@@ -429,7 +429,7 @@ var _ = Describe("Backup source", func() {
 		Expect(retry).To(BeEquivalentTo(0))
 	})
 
-	It("Should return error if VirtualMachineBackup status is empty", func() {
+	It("Should return error if the VirtualMachineBackup has not started", func() {
 		testVMExport := createBackupVMExport()
 
 		vmBackup := &backupv1.VirtualMachineBackup{
@@ -443,7 +443,7 @@ var _ = Describe("Backup source", func() {
 		retry, err := controller.updateVMExport(testVMExport)
 
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("backup status empty"))
+		Expect(err.Error()).To(ContainSubstring("backup has not started"))
 		Expect(retry).To(BeEquivalentTo(0))
 	})
 
@@ -673,6 +673,58 @@ var _ = Describe("Backup source", func() {
 			vmi, err := controller.getBackupSourceVMI(vmBackup)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(vmi.Name).To(Equal("test-vm"))
+		})
+	})
+
+	Context("latestTrackerCheckpointsForVM", func() {
+		trackerFor := func(name, vmName, checkpoint string) *backupv1.VirtualMachineBackupTracker {
+			tracker := &backupv1.VirtualMachineBackupTracker{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+				Spec: backupv1.VirtualMachineBackupTrackerSpec{
+					Source: k8sv1.TypedLocalObjectReference{
+						APIGroup: &virtv1.SchemeGroupVersion.Group,
+						Kind:     "VirtualMachine",
+						Name:     vmName,
+					},
+				},
+			}
+			if checkpoint != "" {
+				tracker.Status = &backupv1.VirtualMachineBackupTrackerStatus{
+					LatestCheckpoint: &backupv1.BackupCheckpoint{Name: checkpoint},
+				}
+			}
+			return tracker
+		}
+
+		BeforeEach(func() {
+			// This lookup needs the VM-keyed index, unlike the rest of this suite's fake informer.
+			indexedInformer, _ := testutils.NewFakeInformerWithIndexersFor(
+				&backupv1.VirtualMachineBackupTracker{}, virtcontroller.GetVirtualMachineBackupTrackerInformerIndexers())
+			controller.VMBackupTrackerInformer = indexedInformer
+		})
+
+		It("returns the latest checkpoint of every tracker for the VM", func() {
+			Expect(controller.VMBackupTrackerInformer.GetStore().Add(trackerFor("tracker-a", "test-vm", "backup-a-2"))).To(Succeed())
+			Expect(controller.VMBackupTrackerInformer.GetStore().Add(trackerFor("tracker-b", "test-vm", "backup-b-1"))).To(Succeed())
+			Expect(controller.VMBackupTrackerInformer.GetStore().Add(trackerFor("tracker-other-vm", "other-vm", "backup-c-1"))).To(Succeed())
+
+			checkpoints, err := controller.latestTrackerCheckpointsForVM(testNamespace, "test-vm")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(checkpoints).To(ConsistOf("backup-a-2", "backup-b-1"))
+		})
+
+		It("skips trackers that have no checkpoint yet", func() {
+			Expect(controller.VMBackupTrackerInformer.GetStore().Add(trackerFor("tracker-a", "test-vm", ""))).To(Succeed())
+
+			checkpoints, err := controller.latestTrackerCheckpointsForVM(testNamespace, "test-vm")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(checkpoints).To(BeEmpty())
+		})
+
+		It("returns nothing when the VM has no trackers", func() {
+			checkpoints, err := controller.latestTrackerCheckpointsForVM(testNamespace, "test-vm")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(checkpoints).To(BeEmpty())
 		})
 	})
 })

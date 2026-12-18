@@ -18,7 +18,7 @@ import (
 	v1 "kubevirt.io/api/core/v1"
 
 	"kubevirt.io/kubevirt/pkg/apimachinery/patch"
-	"kubevirt.io/kubevirt/pkg/pointer"
+	"kubevirt.io/kubevirt/pkg/controller"
 	kvtls "kubevirt.io/kubevirt/pkg/util/tls"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/generate/components"
 	"kubevirt.io/kubevirt/pkg/virt-operator/resource/placement"
@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	daemonSetDefaultMaxUnavailable = intstr.FromInt(1)
+	daemonSetDefaultMaxUnavailable = intstr.FromInt32(1)
 	daemonSetFastMaxUnavailable    = intstr.FromString("10%")
 )
 
@@ -52,18 +52,48 @@ const (
 // injectDeploymentPlacement applies node placement once during reconciliation.
 // Synchronization controllers use SynchronizationPlacement when set; otherwise
 // they fall back to Infra, or the default control-plane placement when both are
-// unset. Placement is not applied at generation time so Infra node selectors
-// cannot stack on top of generated control-plane affinity.
+// unset. Export-proxy uses Workloads when set, otherwise Infra node
+// selectors/tolerations, always with AnyNode so HPA scale-out can schedule on
+// worker nodes (it no longer gets the default control-plane preference).
+// Placement is not applied at generation time so Infra node selectors cannot
+// stack on top of generated control-plane affinity.
 func injectDeploymentPlacement(kv *v1.KubeVirt, deployment *appsv1.Deployment) {
 	componentConfig := kv.Spec.Infra
 	nodePlacementOption := placement.RequireControlPlanePreferNonWorker
-	if deployment.Name == components.VirtSynchronizationControllerName {
+	switch deployment.Name {
+	case components.VirtExportProxyName:
+		componentConfig = kv.Spec.Workloads
+		if componentConfig == nil {
+			componentConfig = kv.Spec.Infra
+		}
+		nodePlacementOption = placement.AnyNode
+	case components.VirtSynchronizationControllerName:
 		if kv.Spec.SynchronizationPlacement != nil {
 			componentConfig = kv.Spec.SynchronizationPlacement
 			nodePlacementOption = placement.AnyNode
 		}
 	}
 	placement.InjectPlacementMetadata(componentConfig, &deployment.Spec.Template.Spec, nodePlacementOption)
+}
+
+// applyExportProxyReplicaPolicy sets Spec.Replicas before syncDeployment.
+// Single-node clusters force one replica; otherwise the cached count is kept so HPA can scale.
+func (r *Reconciler) applyExportProxyReplicaPolicy(deployment *appsv1.Deployment, desiredReplicas int32) {
+	if replicasAlreadyPatched(r.kv.Spec.CustomizeComponents.Patches, components.VirtExportProxyName) {
+		return
+	}
+	if desiredReplicas == 1 {
+		deployment.Spec.Replicas = new(desiredReplicas)
+		return
+	}
+	obj, exists, _ := r.stores.DeploymentCache.Get(deployment)
+	if !exists {
+		return
+	}
+	cached := obj.(*appsv1.Deployment)
+	if cached.Spec.Replicas != nil {
+		deployment.Spec.Replicas = new(*cached.Spec.Replicas)
+	}
 }
 
 func (r *Reconciler) syncDeployment(origDeployment *appsv1.Deployment) (*appsv1.Deployment, error) {
@@ -82,7 +112,8 @@ func (r *Reconciler) syncDeployment(origDeployment *appsv1.Deployment) (*appsv1.
 		replicas := int32(*kv.Spec.Infra.Replicas)
 		if (deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != replicas) &&
 			deployment.Name != components.VirtTemplateApiserverDeploymentName &&
-			deployment.Name != components.VirtTemplateControllerDeploymentName {
+			deployment.Name != components.VirtTemplateControllerDeploymentName &&
+			deployment.Name != components.VirtExportProxyName {
 			deployment.Spec.Replicas = &replicas
 			r.recorder.Eventf(deployment, corev1.EventTypeWarning, "AdvancedFeatureUse", "applying custom number of infra replica. this is an advanced feature that prevents "+
 				"auto-scaling for core kubevirt components. Please use with caution!")
@@ -92,7 +123,7 @@ func (r *Reconciler) syncDeployment(origDeployment *appsv1.Deployment) (*appsv1.
 		if err != nil {
 			log.Log.Object(deployment).Warningf("%s", err.Error())
 		} else {
-			deployment.Spec.Replicas = pointer.P(replicas)
+			deployment.Spec.Replicas = new(replicas)
 		}
 	}
 
@@ -124,7 +155,7 @@ func (r *Reconciler) syncDeployment(origDeployment *appsv1.Deployment) (*appsv1.
 	}
 
 	cachedDeployment := obj.(*appsv1.Deployment)
-	modified := resourcemerge.BoolPtr(false)
+	modified := new(false)
 	existingCopy := cachedDeployment.DeepCopy()
 	expectedGeneration := GetExpectedGeneration(deployment, kv.Status.Generations)
 
@@ -346,7 +377,7 @@ func (r *Reconciler) syncDaemonSet(daemonSet *appsv1.DaemonSet) (bool, error) {
 	cachedDaemonSet = obj.(*appsv1.DaemonSet)
 	existingCopy := cachedDaemonSet.DeepCopy()
 
-	objectMetaModified := resourcemerge.BoolPtr(false)
+	objectMetaModified := new(false)
 	resourcemerge.EnsureObjectMeta(objectMetaModified, &existingCopy.ObjectMeta, daemonSet.ObjectMeta)
 
 	specChanged := !util.DaemonSetIsUpToDate(r.kv, cachedDaemonSet) || *objectMetaModified
@@ -386,13 +417,26 @@ func setMaxDevices(kv *v1.KubeVirt, vh *appsv1.DaemonSet) {
 }
 
 func (r *Reconciler) syncPodDisruptionBudgetForDeployment(deployment *appsv1.Deployment) error {
+	return r.syncPodDisruptionBudget(deployment.Namespace, components.NewPodDisruptionBudgetForDeployment(deployment))
+}
+
+func (r *Reconciler) syncExportProxyPodDisruptionBudget(deployment *appsv1.Deployment, desiredReplicas int32) error {
+	pdb := components.NewExportProxyPodDisruptionBudget(deployment)
+	// Single-replica clusters do not need disruption protection; HPA-managed clusters use a fixed minAvailable.
+	if desiredReplicas <= 1 {
+		minAvailable := intstr.FromInt32(0)
+		pdb.Spec.MinAvailable = &minAvailable
+	}
+	return r.syncPodDisruptionBudget(deployment.Namespace, pdb)
+}
+
+func (r *Reconciler) syncPodDisruptionBudget(namespace string, podDisruptionBudget *policyv1.PodDisruptionBudget) error {
 	kv := r.kv
-	podDisruptionBudget := components.NewPodDisruptionBudgetForDeployment(deployment)
 
 	imageTag, imageRegistry, id := getTargetVersionRegistryID(kv)
 	injectOperatorMetadata(kv, &podDisruptionBudget.ObjectMeta, imageTag, imageRegistry, id, true)
 
-	pdbClient := r.k8sClient.PolicyV1().PodDisruptionBudgets(deployment.Namespace)
+	pdbClient := r.k8sClient.PolicyV1().PodDisruptionBudgets(namespace)
 
 	var cachedPodDisruptionBudget *policyv1.PodDisruptionBudget
 	obj, exists, _ := r.stores.PodDisruptionBudgetCache.Get(podDisruptionBudget)
@@ -421,7 +465,7 @@ func (r *Reconciler) syncPodDisruptionBudgetForDeployment(deployment *appsv1.Dep
 	}
 
 	cachedPodDisruptionBudget = obj.(*policyv1.PodDisruptionBudget)
-	modified := resourcemerge.BoolPtr(false)
+	modified := new(false)
 	existingCopy := cachedPodDisruptionBudget.DeepCopy()
 	expectedGeneration := GetExpectedGeneration(podDisruptionBudget, kv.Status.Generations)
 
@@ -452,6 +496,31 @@ func (r *Reconciler) syncPodDisruptionBudgetForDeployment(deployment *appsv1.Dep
 	return nil
 }
 
+func (r *Reconciler) deletePodDisruptionBudgetForDeployment(deployment *appsv1.Deployment) error {
+	podDisruptionBudget := components.NewPodDisruptionBudgetForDeployment(deployment)
+	obj, exists, err := r.stores.PodDisruptionBudgetCache.Get(podDisruptionBudget)
+	if err != nil {
+		return err
+	}
+
+	if !exists || obj.(*policyv1.PodDisruptionBudget).DeletionTimestamp != nil {
+		return nil
+	}
+
+	key, err := controller.KeyFunc(podDisruptionBudget)
+	if err != nil {
+		return err
+	}
+	r.expectations.PodDisruptionBudget.AddExpectedDeletion(r.kvKey, key)
+	if err := r.k8sClient.PolicyV1().PodDisruptionBudgets(podDisruptionBudget.Namespace).Delete(context.Background(), podDisruptionBudget.Name, metav1.DeleteOptions{}); err != nil {
+		r.expectations.PodDisruptionBudget.DeletionObserved(r.kvKey, key)
+		return err
+	}
+
+	log.Log.V(2).Infof("poddisruptionbudget %v deleted", podDisruptionBudget.Name)
+	return nil
+}
+
 func getDesiredApiReplicas(clientset kubernetes.Interface) (replicas int32, err error) {
 	nodeList, err := clientset.CoreV1().Nodes().List(context.Background(), metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("%s=%s", v1.NodeSchedulable, "true"),
@@ -472,10 +541,7 @@ func getDesiredApiReplicas(clientset kubernetes.Interface) (replicas int32, err 
 
 	const minReplicas = 2
 
-	replicas = int32(nodesCount) / 10
-	if replicas < minReplicas {
-		replicas = minReplicas
-	}
+	replicas = max(int32(nodesCount)/10, minReplicas)
 
 	return replicas, nil
 }

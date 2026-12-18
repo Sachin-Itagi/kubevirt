@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
-	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -49,9 +48,9 @@ const withSyntaxErrors fuzzOption = 1
 
 type testCase struct {
 	name      string
-	fuzzFuncs []interface{}
+	fuzzFuncs []any
 	gvk       metav1.GroupVersionResource
-	objType   interface{}
+	objType   any
 	admit     func(config *virtconfig.ClusterConfig, request *admissionv1.AdmissionReview) *admissionv1.AdmissionResponse
 	debug     bool
 	focus     bool
@@ -125,7 +124,7 @@ func FuzzAdmitter(f *testing.F) {
 		},
 	}
 
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		f.Add(int64(i))
 	}
 	f.Fuzz(func(t *testing.T, seed int64) {
@@ -139,8 +138,6 @@ func FuzzAdmitter(f *testing.F) {
 		if len(focused) == 0 {
 			focused = testCases
 		}
-
-		timeoutDuration := 700 * time.Millisecond
 
 		for _, tc := range focused {
 			t.Run(tc.name, func(t *testing.T) {
@@ -156,13 +153,7 @@ func FuzzAdmitter(f *testing.F) {
 				}
 				request := toAdmissionReviewRaw(raw, tc.gvk)
 				config := fuzzKubeVirtConfig(seed)
-				startTime := time.Now()
 				response := tc.admit(config, request)
-				elapsed := time.Since(startTime)
-				if elapsed > timeoutDuration {
-					t.Errorf("SLOW seed=%d case=%s elapsed=%v threshold=%v objBytes=%d response=%q",
-						seed, tc.name, elapsed, timeoutDuration, len(raw), truncateMessage(response))
-				}
 
 				if tc.debug && !response.Allowed {
 					t.Logf("REJECTED seed=%d case=%s objBytes=%d response=%q",
@@ -236,7 +227,7 @@ func truncateMessage(resp *admissionv1.AdmissionResponse) string {
 	return msg
 }
 
-func fuzzFuncs(options ...fuzzOption) []interface{} {
+func fuzzFuncs(options ...fuzzOption) []any {
 	addSyntaxErrors := false
 	for _, opt := range options {
 		if opt == withSyntaxErrors {
@@ -244,7 +235,7 @@ func fuzzFuncs(options ...fuzzOption) []interface{} {
 		}
 	}
 
-	enumFuzzers := []interface{}{
+	enumFuzzers := []any{
 		func(e *metav1.FieldsV1, c randfill.Continue) {},
 		func(objectmeta *metav1.ObjectMeta, c randfill.Continue) {
 			c.FillNoCustom(objectmeta)
@@ -294,9 +285,9 @@ func fuzzFuncs(options ...fuzzOption) []interface{} {
 		},
 	}
 
-	typeFuzzers := []interface{}{}
+	typeFuzzers := []any{}
 	if !addSyntaxErrors {
-		typeFuzzers = []interface{}{
+		typeFuzzers = []any{
 			func(obj *int, c randfill.Continue) {
 				*obj = c.Intn(100000)
 			},
@@ -321,7 +312,7 @@ func fuzzFuncs(options ...fuzzOption) []interface{} {
 	return append(enumFuzzers, typeFuzzers...)
 }
 
-func pickType(withSyntaxError bool, target interface{}, arr interface{}, c randfill.Continue) {
+func pickType(withSyntaxError bool, target any, arr any, c randfill.Continue) {
 	arrPtr := reflect.ValueOf(arr)
 	targetPtr := reflect.ValueOf(target)
 

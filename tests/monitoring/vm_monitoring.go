@@ -108,8 +108,9 @@ var _ = Describe("[sig-monitoring]VM Monitoring", decorators.SigMonitoring, func
 		})
 
 		It("should have kubevirt_vmi_phase_transition_time_from_creation_seconds_sum populated", func() {
+			labels := map[string]string{"phase": "Running"}
 			libmonitoring.WaitForMetricValueWithLabelsToBe(
-				virtClient, "kubevirt_vmi_phase_transition_time_from_creation_seconds_sum", nil, 0, ">", 0,
+				virtClient, "kubevirt_vmi_phase_transition_time_from_creation_seconds_sum", labels, 0, ">", 0,
 			)
 		})
 
@@ -509,7 +510,7 @@ var _ = Describe("[sig-monitoring]VM Monitoring", decorators.SigMonitoring, func
 
 			By("Creating VMIs")
 			vmi := libvmifact.NewGuestless(
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()), //nolint:staticcheck
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork()),
 				libvmi.WithNodeAffinityFor(nodes.Items[0].Name),
 			)

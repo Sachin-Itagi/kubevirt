@@ -39,7 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/json"
 
-	backupv1 "kubevirt.io/api/backup/v1alpha1"
+	backupv1 "kubevirt.io/api/backup/v1beta1"
 	v1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/client-go/log"
 
@@ -58,7 +58,7 @@ var (
 	// add older version when supported
 	// don't use the variable in pkg/handler-launcher-com/cmd/v1/version.go in order to detect version mismatches early
 	supportedCmdVersions = []uint32{1}
-	baseDir              = "/var/run/kubevirt"
+	baseDir              = "/run/kubevirt"
 	podsBaseDir          = "/pods"
 )
 
@@ -116,7 +116,7 @@ type LauncherClient interface {
 	GetGuestInfo() (*v1.VirtualMachineInstanceGuestAgentInfo, error)
 	GetUsers() (v1.VirtualMachineInstanceGuestOSUserList, error)
 	GetFilesystems() (v1.VirtualMachineInstanceFileSystemList, error)
-	Exec(string, string, []string, int32) (int, string, error)
+	Exec(string, string, []string, int32) (int, string, string, error)
 	Ping() error
 	GuestPing(string, int32) error
 	Close()
@@ -130,8 +130,9 @@ type LauncherClient interface {
 	GetDomainDirtyRateStats() (dirtyRateMbps int64, err error)
 	GetScreenshot(*v1.VirtualMachineInstance) (*cmdv1.ScreenshotResponse, error)
 	VirtualMachineBackup(vmi *v1.VirtualMachineInstance, options *backupv1.BackupOptions) error
-	RedefineCheckpoint(vmi *v1.VirtualMachineInstance, checkpoint *backupv1.BackupCheckpoint) (checkpointInvalid bool, err error)
 	GetVMStats(request *cmdv1.VMStatsRequest) (*stats.VMStats, error)
+	ExternalSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string, volumes []string) error
+	CommitSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string) error
 }
 
 type VirtLauncherClient struct {
@@ -271,7 +272,13 @@ func NewClient(socketPath string) (LauncherClient, error) {
 
 	// create info client and find cmd version to use
 	infoClient := info.NewCmdInfoClient(conn)
-	return newClientWithInfoClient(infoClient, conn)
+	client, err := newClientWithInfoClient(infoClient, conn)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+
+	return client, nil
 }
 
 func newClientWithInfoClient(infoClient info.CmdInfoClient, conn *grpc.ClientConn) (LauncherClient, error) {
@@ -738,8 +745,8 @@ func (c *VirtLauncherClient) GetFilesystems() (v1.VirtualMachineInstanceFileSyst
 	return filesystemList, nil
 }
 
-// Exec the command with args on the guest and return the resulting status code, stdOut and error
-func (c *VirtLauncherClient) Exec(domainName, command string, args []string, timeoutSeconds int32) (int, string, error) {
+// Exec the command with args on the guest and return the resulting status code, stdOut, stdErr and error
+func (c *VirtLauncherClient) Exec(domainName, command string, args []string, timeoutSeconds int32) (int, string, string, error) {
 	request := &cmdv1.ExecRequest{
 		DomainName:     domainName,
 		Command:        command,
@@ -748,6 +755,7 @@ func (c *VirtLauncherClient) Exec(domainName, command string, args []string, tim
 	}
 	exitCode := -1
 	stdOut := ""
+	stdErr := ""
 
 	ctx, cancel := context.WithTimeout(
 		context.Background(),
@@ -761,8 +769,9 @@ func (c *VirtLauncherClient) Exec(domainName, command string, args []string, tim
 	if resp != nil {
 		exitCode = int(resp.ExitCode)
 		stdOut = resp.StdOut
+		stdErr = resp.StdErr
 	}
-	return exitCode, stdOut, handleError(err, "Exec", resp.GetResponse())
+	return exitCode, stdOut, stdErr, handleError(err, "Exec", resp.GetResponse())
 }
 
 func (c *VirtLauncherClient) GuestPing(domainName string, timeoutSeconds int32) error {
@@ -909,32 +918,45 @@ func (c *VirtLauncherClient) VirtualMachineBackup(vmi *v1.VirtualMachineInstance
 	return err
 }
 
-func (c *VirtLauncherClient) RedefineCheckpoint(vmi *v1.VirtualMachineInstance, checkpoint *backupv1.BackupCheckpoint) (checkpointInvalid bool, err error) {
+func (c *VirtLauncherClient) ExternalSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string, volumes []string) error {
 	vmiJson, err := json.Marshal(vmi)
 	if err != nil {
-		return false, err
+		return err
 	}
 
-	checkpointJson, err := json.Marshal(checkpoint)
-	if err != nil {
-		return false, err
-	}
-
-	request := &cmdv1.RedefineCheckpointRequest{
+	request := &cmdv1.ExternalSnapshotRequest{
 		Vmi: &cmdv1.VMI{
 			VmiJson: vmiJson,
 		},
-		Checkpoint: checkpointJson,
+		OverlayDir: overlayDir,
+		Volumes:    volumes,
 	}
 
+	// The transaction runs asynchronously, so this only covers accepting it.
 	ctx, cancel := context.WithTimeout(context.Background(), longTimeout)
 	defer cancel()
-	response, err := c.v1client.RedefineCheckpoint(ctx, request)
-	if err = handleError(err, "RedefineCheckpoint", response.GetResponse()); err != nil {
-		if response != nil {
-			return response.CheckpointInvalid, err
-		}
-		return false, err
+	response, err := c.v1client.ExternalSnapshot(ctx, request)
+
+	return handleError(err, "ExternalSnapshot", response)
+}
+
+func (c *VirtLauncherClient) CommitSnapshot(vmi *v1.VirtualMachineInstance, overlayDir string) error {
+	vmiJson, err := json.Marshal(vmi)
+	if err != nil {
+		return err
 	}
-	return false, nil
+
+	request := &cmdv1.CommitSnapshotRequest{
+		Vmi: &cmdv1.VMI{
+			VmiJson: vmiJson,
+		},
+		OverlayDir: overlayDir,
+	}
+
+	// The commit runs asynchronously, so this only covers starting it.
+	ctx, cancel := context.WithTimeout(context.Background(), longTimeout)
+	defer cancel()
+	response, err := c.v1client.CommitSnapshot(ctx, request)
+
+	return handleError(err, "CommitSnapshot", response)
 }

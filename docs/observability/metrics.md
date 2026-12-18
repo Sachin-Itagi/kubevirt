@@ -9,8 +9,12 @@
 | kubevirt_decentralized_migration_proxy_errors_total | Metric | Counter | Total number of migration proxy errors |
 | kubevirt_decentralized_migration_proxy_migration_bytes | Metric | Gauge | State/disk bytes transferred for an active migration through the proxy |
 | kubevirt_decentralized_migration_proxy_throughput_bytes_per_second | Metric | Gauge | Approximate state/disk proxy throughput in bytes per second over a short window |
+| kubevirt_exportproxy_active_transfers | Metric | Gauge | Number of admitted export transfers currently being proxied. |
+| kubevirt_exportproxy_transferred_bytes_total | Metric | Counter | Total number of bytes transferred by the export proxy since startup. |
+| kubevirt_exportproxy_transfers_total | Metric | Counter | Total admitted export transfers since startup. Excludes unauthorized and forbidden responses. |
 | kubevirt_info | Metric | Gauge | Version information. |
 | kubevirt_node_deprecated_machine_types | Metric | Gauge | List of deprecated machine types based on the capabilities of individual nodes, as detected by virt-handler. |
+| kubevirt_node_machine_type_info | Metric | Gauge | Machine types reported by virt-handler for each node, with deprecation status and the latest non-deprecated canonical version per machine family. |
 | kubevirt_portforward_active_tunnels | Metric | Gauge | Amount of active portforward tunnels, broken down by namespace and vmi name. |
 | kubevirt_rest_client_rate_limiter_duration_seconds | Metric | Histogram | Client side rate limiter latency in seconds. Broken down by verb and URL. |
 | kubevirt_rest_client_request_latency_seconds | Metric | Histogram | Request latency in seconds. Broken down by verb and URL. |

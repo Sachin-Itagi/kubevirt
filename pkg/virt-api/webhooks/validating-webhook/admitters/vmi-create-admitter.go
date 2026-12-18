@@ -119,12 +119,19 @@ func (admitter *VMICreateAdmitter) Admit(_ context.Context, ar *admissionv1.Admi
 		causes = append(causes, validateSpec(k8sfield.NewPath("spec"), &vmi.Spec, admitter.ClusterConfig)...)
 	}
 
-	causes = append(causes, ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("spec"), &vmi.Spec, admitter.ClusterConfig)...)
+	_, isKubeVirtServiceAccount := admitter.KubeVirtServiceAccounts[ar.Request.UserInfo.Username]
+	specCauses := ValidateVirtualMachineInstanceSpec(k8sfield.NewPath("spec"), &vmi.Spec, admitter.ClusterConfig)
+	if isKubeVirtServiceAccount {
+		// A VMI created by KubeVirt's own controllers always derives from an already-admitted VM
+		// spec, so a declarative virtualMachineState it already carries must keep working even if
+		// the gate is disabled afterwards.
+		specCauses = filterOutDeclarativeVMStateGateCause(specCauses, k8sfield.NewPath("spec"))
+	}
+	causes = append(causes, specCauses...)
 	// We only want to validate that volumes are mapped to disks or filesystems during VMI admittance, thus this logic is seperated from the above call that is shared with the VM admitter.
 	causes = append(causes, validateVirtualMachineInstanceSpecVolumeDisks(k8sfield.NewPath("spec"), &vmi.Spec)...)
 	causes = append(causes, ValidateVirtualMachineInstanceMandatoryFields(k8sfield.NewPath("spec"), &vmi.Spec)...)
 
-	_, isKubeVirtServiceAccount := admitter.KubeVirtServiceAccounts[ar.Request.UserInfo.Username]
 	causes = append(causes, ValidateVirtualMachineInstanceMetadata(k8sfield.NewPath("metadata"), &vmi.ObjectMeta, admitter.ClusterConfig, isKubeVirtServiceAccount)...)
 	causes = append(causes, validateGraceIOVirtualizationAnnotations(k8sfield.NewPath("metadata"), &vmi.Spec, vmi.Annotations, admitter.ClusterConfig)...)
 	causes = append(causes, webhooks.ValidateVirtualMachineInstanceHyperv(k8sfield.NewPath("spec").Child("domain").Child("features").Child("hyperv"), &vmi.Spec)...)
@@ -135,6 +142,7 @@ func (admitter *VMICreateAdmitter) Admit(_ context.Context, ar *admissionv1.Admi
 
 	warnings := warnDeprecatedAPIs(&vmi.Spec, admitter.ClusterConfig)
 	warnings = append(warnings, warnDisabledACPIAmd64(&vmi.Spec, admitter.ClusterConfig)...)
+	warnings = append(warnings, storageadmitters.WarnDeprecatedMemoryDumpVolumes(k8sfield.NewPath("spec"), &vmi.Spec)...)
 
 	return &admissionv1.AdmissionResponse{
 		Allowed:  true,
@@ -246,7 +254,7 @@ func ValidateVirtualMachineInstanceSpec(field *k8sfield.Path, spec *v1.VirtualMa
 	netValidator := netadmitter.NewValidator(field, spec, config)
 	causes = append(causes, netValidator.Validate()...)
 
-	causes = append(causes, draadmitter.ValidateCreation(field, spec, config)...)
+	causes = append(causes, draadmitter.NewValidator(field, spec, config).ValidateCreation()...)
 
 	causes = append(causes, validateBootOrder(field, spec, config)...)
 
@@ -261,7 +269,7 @@ func ValidateVirtualMachineInstanceSpec(field *k8sfield.Path, spec *v1.VirtualMa
 		causes = appendStatusCauseForProbeNotAllowedWithNoPodNetworkPresent(field.Child("livenessProbe"), spec.LivenessProbe, causes)
 	}
 
-	causes = append(causes, validateDomainSpec(field.Child("domain"), &spec.Domain)...)
+	causes = append(causes, validateDomainSpec(field.Child("domain"), &spec.Domain, spec.Architecture, config)...)
 	causes = append(causes, validateVolumes(field.Child("volumes"), spec.Volumes, config)...)
 	causes = append(causes, storageadmitters.ValidateContainerDisks(field, spec)...)
 	causes = append(causes, storageadmitters.ValidateUtilityVolumesNotPresentOnCreation(field, spec)...)
@@ -288,6 +296,78 @@ func ValidateVirtualMachineInstanceSpec(field *k8sfield.Path, spec *v1.VirtualMa
 	causes = append(causes, validateReservedOverheadMemlock(field, spec, config)...)
 	causes = append(causes, validateServiceAccountName(field, spec)...)
 	causes = append(causes, validateEmulationPolicy(field, spec, config)...)
+	causes = append(causes, validateVirtualMachineState(field, spec, config)...)
+
+	return causes
+}
+
+func declarativeVMStateGateCause(field *k8sfield.Path) metav1.StatusCause {
+	return metav1.StatusCause{
+		Type:    metav1.CauseTypeFieldValueInvalid,
+		Message: fmt.Sprintf("%s feature gate is not enabled in kubevirt-config", featuregate.DeclarativeVMState),
+		Field:   field.Child("virtualMachineState").String(),
+	}
+}
+
+// filterOutDeclarativeVMStateGateCause drops the DeclarativeVMState gate-disabled cause, so a VM/VMI
+// that already had virtualMachineState set keeps working even after the gate is later disabled.
+func filterOutDeclarativeVMStateGateCause(causes []metav1.StatusCause, field *k8sfield.Path) []metav1.StatusCause {
+	gateCause := declarativeVMStateGateCause(field)
+	filtered := causes[:0]
+	for _, c := range causes {
+		if c != gateCause {
+			filtered = append(filtered, c)
+		}
+	}
+	return filtered
+}
+
+func validateVirtualMachineState(field *k8sfield.Path, spec *v1.VirtualMachineInstanceSpec, config *virtconfig.ClusterConfig) []metav1.StatusCause {
+	var causes []metav1.StatusCause
+	if spec.VirtualMachineState == nil {
+		return causes
+	}
+
+	vmsField := field.Child("virtualMachineState")
+
+	if !config.DeclarativeVMStateEnabled() {
+		return append(causes, declarativeVMStateGateCause(field))
+	}
+
+	vmState := spec.VirtualMachineState
+	if vmState.VolumeClaimTemplate == nil && vmState.Source == nil {
+		causes = append(causes, metav1.StatusCause{
+			Type:    metav1.CauseTypeFieldValueRequired,
+			Message: "at least one of volumeClaimTemplate or source must be set",
+			Field:   vmsField.String(),
+		})
+	}
+
+	if vmState.Source != nil && vmState.Source.Name == "" {
+		causes = append(causes, metav1.StatusCause{
+			Type:    metav1.CauseTypeFieldValueRequired,
+			Message: "source.name must not be empty",
+			Field:   vmsField.Child("source", "name").String(),
+		})
+	}
+
+	if template := vmState.VolumeClaimTemplate; template != nil {
+		templateField := vmsField.Child("volumeClaimTemplate")
+		if template.Name != "" {
+			causes = append(causes, metav1.StatusCause{
+				Type:    metav1.CauseTypeFieldValueInvalid,
+				Message: "volumeClaimTemplate.metadata.name must not be set, the controller generates the PVC name; if you need a fixed name, pre-create the PVC and reference it through source instead",
+				Field:   templateField.Child("metadata", "name").String(),
+			})
+		}
+		if mode := template.Spec.VolumeMode; mode != nil && *mode != k8sv1.PersistentVolumeFilesystem {
+			causes = append(causes, metav1.StatusCause{
+				Type:    metav1.CauseTypeFieldValueInvalid,
+				Message: fmt.Sprintf("volumeClaimTemplate.spec.volumeMode must be %q", k8sv1.PersistentVolumeFilesystem),
+				Field:   templateField.Child("spec", "volumeMode").String(),
+			})
+		}
+	}
 
 	return causes
 }
@@ -474,12 +554,7 @@ func validateIOThreadsPolicy(field *k8sfield.Path, spec *v1.VirtualMachineInstan
 		return causes
 	}
 	isValidPolicy := func(policy v1.IOThreadsPolicy) bool {
-		for _, p := range validIOThreadsPolicies {
-			if policy == p {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(validIOThreadsPolicies, policy)
 	}
 	if !isValidPolicy(*spec.Domain.IOThreadsPolicy) {
 		causes = append(causes, metav1.StatusCause{
@@ -807,13 +882,22 @@ func validateCpuPinning(field *k8sfield.Path, spec *v1.VirtualMachineInstanceSpe
 
 func validateNUMA(field *k8sfield.Path, spec *v1.VirtualMachineInstanceSpec, config *virtconfig.ClusterConfig) []metav1.StatusCause {
 	var causes []metav1.StatusCause
+	guestMappingPassthroughField := field.Child("domain", "cpu", "numa", "guestMappingPassthrough")
 	if spec.Domain.CPU != nil && spec.Domain.CPU.NUMA != nil && spec.Domain.CPU.NUMA.GuestMappingPassthrough != nil {
 		if !config.NUMAEnabled() {
 			causes = append(causes, metav1.StatusCause{
 				Type: metav1.CauseTypeFieldValueInvalid,
 				Message: fmt.Sprintf("NUMA feature gate is not enabled in kubevirt-config, invalid entry %s",
-					field.Child("domain", "cpu", "numa", "guestMappingPassthrough").String()),
-				Field: field.Child("domain", "cpu", "numa", "guestMappingPassthrough").String(),
+					guestMappingPassthroughField.String()),
+				Field: guestMappingPassthroughField.String(),
+			})
+		}
+		if config.CPUsWithDRAGateEnabled() && spec.Domain.CPU.DedicatedCPUPlacement {
+			causes = append(causes, metav1.StatusCause{
+				Type: metav1.CauseTypeFieldValueInvalid,
+				Message: fmt.Sprintf("%s is not supported when CPUsWithDRA is enabled",
+					guestMappingPassthroughField.String()),
+				Field: guestMappingPassthroughField.String(),
 			})
 		}
 		if !spec.Domain.CPU.DedicatedCPUPlacement {
@@ -821,9 +905,9 @@ func validateNUMA(field *k8sfield.Path, spec *v1.VirtualMachineInstanceSpec, con
 				Type: metav1.CauseTypeFieldValueInvalid,
 				Message: fmt.Sprintf("%s must be set to true when NUMA topology strategy is set in %s",
 					field.Child("domain", "cpu", "dedicatedCpuPlacement").String(),
-					field.Child("domain", "cpu", "numa", "guestMappingPassthrough").String(),
+					guestMappingPassthroughField.String(),
 				),
-				Field: field.Child("domain", "cpu", "numa", "guestMappingPassthrough").String(),
+				Field: guestMappingPassthroughField.String(),
 			})
 		}
 		if spec.Domain.Memory == nil || spec.Domain.Memory.Hugepages == nil {
@@ -831,9 +915,9 @@ func validateNUMA(field *k8sfield.Path, spec *v1.VirtualMachineInstanceSpec, con
 				Type: metav1.CauseTypeFieldValueInvalid,
 				Message: fmt.Sprintf("%s must be requested when NUMA topology strategy is set in %s",
 					field.Child("domain", "memory", "hugepages").String(),
-					field.Child("domain", "cpu", "numa", "guestMappingPassthrough").String(),
+					guestMappingPassthroughField.String(),
 				),
-				Field: field.Child("domain", "cpu", "numa", "guestMappingPassthrough").String(),
+				Field: guestMappingPassthroughField.String(),
 			})
 		}
 	}
@@ -1542,21 +1626,46 @@ func smmFeatureEnabled(features *v1.Features) bool {
 	return features != nil && features.SMM != nil && (features.SMM.Enabled == nil || *features.SMM.Enabled)
 }
 
-func validateDomainSpec(field *k8sfield.Path, spec *v1.DomainSpec) []metav1.StatusCause {
+func validateDomainSpec(field *k8sfield.Path, spec *v1.DomainSpec, arch string, config *virtconfig.ClusterConfig) []metav1.StatusCause {
 	var causes []metav1.StatusCause
 
 	causes = append(causes, storageadmitters.ValidateDisks(field.Child("devices").Child("disks"), spec.Devices.Disks)...)
 	causes = append(causes, validateFirmware(field.Child("firmware"), spec.Firmware)...)
 
-	// TDX uses stateless firmware with Secure Boot keys embedded in the ROM;
-	// it does not need SMM to protect UEFI variable writes.
-	tdxEnabled := spec.LaunchSecurity != nil && spec.LaunchSecurity.TDX != nil
-	if secureBootEnabled(spec.Firmware) && !smmFeatureEnabled(spec.Features) && !tdxEnabled {
-		causes = append(causes, metav1.StatusCause{
-			Type:    metav1.CauseTypeFieldValueInvalid,
-			Message: fmt.Sprintf("%s has EFI SecureBoot enabled. SecureBoot requires SMM, which is currently disabled.", field.String()),
-			Field:   field.String(),
-		})
+	if secureBootEnabled(spec.Firmware) {
+		tdxEnabled := spec.LaunchSecurity != nil && spec.LaunchSecurity.TDX != nil
+		sbField := field.Child("firmware", "bootloader", "efi", "secureBoot")
+		switch arch {
+		case "amd64", "":
+			if !smmFeatureEnabled(spec.Features) && !tdxEnabled {
+				causes = append(causes, metav1.StatusCause{
+					Type:    metav1.CauseTypeFieldValueInvalid,
+					Message: fmt.Sprintf("%s has EFI SecureBoot enabled. SecureBoot requires SMM, which is currently disabled.", field.String()),
+					Field:   field.String(),
+				})
+			}
+		case "arm64":
+			if !config.ARM64SecureBootEnabled() {
+				causes = append(causes, metav1.StatusCause{
+					Type:    metav1.CauseTypeFieldValueInvalid,
+					Message: fmt.Sprintf("%s feature gate is not enabled in kubevirt-config", featuregate.ARM64SecureBoot),
+					Field:   sbField.String(),
+				})
+			}
+			if !config.FirmwareAutoSelectionEnabled() {
+				causes = append(causes, metav1.StatusCause{
+					Type:    metav1.CauseTypeFieldValueInvalid,
+					Message: fmt.Sprintf("%s feature gate is required for ARM64 Secure Boot", featuregate.FirmwareAutoSelection),
+					Field:   sbField.String(),
+				})
+			}
+		default:
+			causes = append(causes, metav1.StatusCause{
+				Type:    metav1.CauseTypeFieldValueInvalid,
+				Message: fmt.Sprintf("SecureBoot is not supported on architecture %s", arch),
+				Field:   field.String(),
+			})
+		}
 	}
 
 	return causes

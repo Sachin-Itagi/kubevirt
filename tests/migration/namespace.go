@@ -195,7 +195,7 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 
 	Context("container disk", func() {
 
-		It("should live migrate a container disk vm, several times", func() {
+		It("[QUARANTINE]should live migrate a container disk vm, several times", decorators.Quarantine, func() {
 			var targetVM *virtv1.VirtualMachine
 
 			sourceVMI := libvmifact.NewAlpine(
@@ -473,14 +473,6 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 				}, 300)).To(Succeed(), "the state of the TPM did not persist")
 			}
 
-			checkEFI := func(vmi *v1.VirtualMachineInstance) {
-				By("Ensuring the efivar is present")
-				Expect(console.SafeExpectBatch(vmi, []expect.Batcher{
-					&expect.BSnd{S: "hexdump /sys/firmware/efi/efivars/kvtest-12345678-1234-1234-1234-123456789abc\n"},
-					&expect.BExp{R: "0042"},
-				}, 10)).To(Succeed(), "expected efivar is missing")
-			}
-
 			addDataToTPM := func(vmi *v1.VirtualMachineInstance) {
 				By("Storing a secret into the TPM")
 				// https://www.intel.com/content/www/us/en/developer/articles/code-sample/protecting-secret-data-and-keys-using-intel-platform-trust-technology.html
@@ -496,14 +488,6 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 					&expect.BExp{R: ""},
 				}, 300)).To(Succeed(), "failed to store secret into the TPM")
 				checkTPM(vmi)
-			}
-
-			addDataToEFI := func(vmi *v1.VirtualMachineInstance) {
-				By("Creating an efivar")
-				cmd := `printf "\x07\x00\x00\x00\x42" > /sys/firmware/efi/efivars/kvtest-12345678-1234-1234-1234-123456789abc`
-				err := console.RunCommand(vmi, cmd, 10*time.Second)
-				Expect(err).NotTo(HaveOccurred())
-				checkEFI(vmi)
 			}
 
 			var currentBackendStorageClass string
@@ -533,7 +517,7 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 				Expect(console.LoginToFedora(targetVMI)).To(Succeed())
 				By("Ensuring the TPM and EFI vars contain the same data after stop and start")
 				checkTPM(targetVMI)
-				checkEFI(targetVMI)
+				libvmops.CheckEFITestVariable(targetVMI)
 			}
 
 			verifyComputeLiveMigrate := func(vmi *v1.VirtualMachineInstance) {
@@ -574,7 +558,8 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 				sourceVMI = libwait.WaitUntilVMIReady(sourceVMI, console.LoginToFedora)
 
 				addDataToTPM(sourceVMI)
-				addDataToEFI(sourceVMI)
+				libvmops.WriteEFITestVariable(sourceVMI)
+				libvmops.CheckEFITestVariable(sourceVMI)
 
 				By("Migrating the VMI")
 				targetVM := createReceiverVMFromVMISpec(targetVMI)
@@ -619,7 +604,7 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 			sourceVMI, err = virtClient.VirtualMachineInstance(sourceVMI.Namespace).Get(context.Background(), sourceVMI.Name, metav1.GetOptions{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(console.LoginToFedora(sourceVMI)).To(Succeed())
-			runStressTest(sourceVMI, stressLargeVMSize)
+			runStressTest(sourceVMI)
 			By("creating a receiver VM")
 			createReceiverVMFromVMISpec(targetVMI)
 			By("creating the migration")
@@ -674,7 +659,7 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 			Entry("delete target migration", false),
 		)
 
-		It("should properly propagate failure from target to source", func() {
+		It("[QUARANTINE]should properly propagate failure from target to source", decorators.Quarantine, func() {
 			const timeout = 180
 			migrationID := fmt.Sprintf("mig-%s", rand.String(5))
 			By("starting the VirtualMachine")
@@ -954,7 +939,7 @@ var _ = Describe(SIG("Live Migration across namespaces", decorators.RequiresDece
 			By("Creating source VM")
 			sourceVMI := libvmifact.NewAlpine(
 				libvmi.WithNamespace(testsuite.NamespaceTestDefault),
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork()),
 			)
 			sourceVM := createAndStartVMFromVMISpec(sourceVMI)

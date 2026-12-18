@@ -47,11 +47,10 @@ import (
 	"kubevirt.io/kubevirt/pkg/instancetype/revision"
 	"kubevirt.io/kubevirt/pkg/instancetype/upgrade"
 	"kubevirt.io/kubevirt/pkg/libvmi"
-	"kubevirt.io/kubevirt/pkg/pointer"
 	"kubevirt.io/kubevirt/pkg/testutils"
 )
 
-func deepCopyList(objects []interface{}) []interface{} {
+func deepCopyList(objects []any) []any {
 	for i := range objects {
 		objects[i] = objects[i].(runtime.Object).DeepCopyObject()
 	}
@@ -75,7 +74,7 @@ var _ = Describe("ControllerRevision upgrades", func() {
 
 	sanityUpgrade := func(vm *virtv1.VirtualMachine) error {
 		stores := []cache.Store{controllerrevisionInformerStore}
-		var listOfObjects [][]interface{}
+		var listOfObjects [][]any
 
 		for _, store := range stores {
 			listOfObjects = append(listOfObjects, deepCopyList(store.List()))
@@ -102,7 +101,8 @@ var _ = Describe("ControllerRevision upgrades", func() {
 		virtClient.EXPECT().AppsV1().Return(k8sfake.NewSimpleClientset().AppsV1()).AnyTimes()
 
 		virtClient.EXPECT().VirtualMachine(metav1.NamespaceDefault).Return(
-			fakeVMClient.KubevirtV1().VirtualMachines(metav1.NamespaceDefault)).AnyTimes()
+			fakeVMClient.KubevirtV1().VirtualMachines(metav1.NamespaceDefault),
+		).AnyTimes()
 
 		vm = libvmi.NewVirtualMachine(
 			libvmi.New(libvmi.WithNamespace(k8sv1.NamespaceDefault)),
@@ -155,11 +155,13 @@ var _ = Describe("ControllerRevision upgrades", func() {
 		Expect(vm.Status.InstancetypeRef.ControllerRevisionRef.Name).ToNot(Equal(originalInstancetypeCR.Name))
 
 		_, err = virtClient.AppsV1().ControllerRevisions(vm.Namespace).Get(
-			context.Background(), originalInstancetypeCR.Name, metav1.GetOptions{})
+			context.Background(), originalInstancetypeCR.Name, metav1.GetOptions{},
+		)
 		Expect(err).To(MatchError(k8serrors.IsNotFound, "IsNotFound"))
 
 		newInstancetypeCR, err := virtClient.AppsV1().ControllerRevisions(vm.Namespace).Get(
-			context.Background(), vm.Status.InstancetypeRef.ControllerRevisionRef.Name, metav1.GetOptions{})
+			context.Background(), vm.Status.InstancetypeRef.ControllerRevisionRef.Name, metav1.GetOptions{},
+		)
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(upgrade.IsObjectLatestVersion(newInstancetypeCR)).To(BeTrue())
@@ -170,11 +172,13 @@ var _ = Describe("ControllerRevision upgrades", func() {
 		Expect(vm.Status.PreferenceRef.ControllerRevisionRef.Name).ToNot(Equal(originalPreferenceCR.Name))
 
 		_, err = virtClient.AppsV1().ControllerRevisions(vm.Namespace).Get(
-			context.Background(), originalPreferenceCR.Name, metav1.GetOptions{})
+			context.Background(), originalPreferenceCR.Name, metav1.GetOptions{},
+		)
 		Expect(err).To(MatchError(k8serrors.IsNotFound, "IsNotFound"))
 
 		newPreferenceCR, err := virtClient.AppsV1().ControllerRevisions(vm.Namespace).Get(
-			context.Background(), vm.Status.PreferenceRef.ControllerRevisionRef.Name, metav1.GetOptions{})
+			context.Background(), vm.Status.PreferenceRef.ControllerRevisionRef.Name, metav1.GetOptions{},
+		)
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(upgrade.IsObjectLatestVersion(newPreferenceCR)).To(BeTrue())
@@ -186,10 +190,8 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				cr := createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachineClusterInstancetype{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "instancetype",
-							Namespace: vm.Namespace,
-						},
+						Name:      "instancetype",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 							CPU: instancetypev1beta1.CPUInstancetype{
 								Guest: uint32(1),
@@ -207,13 +209,11 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				cr := createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachineClusterPreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "preference",
-							Namespace: vm.Namespace,
-						},
+						Name:      "preference",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							CPU: &instancetypev1beta1.CPUPreferences{
-								PreferredCPUTopology: pointer.P(instancetypev1beta1.Sockets),
+								PreferredCPUTopology: new(instancetypev1beta1.Sockets),
 							},
 						},
 					},
@@ -227,10 +227,8 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				cr := createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachineInstancetype{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "instancetype",
-							Namespace: vm.Namespace,
-						},
+						Name:      "instancetype",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 							CPU: instancetypev1beta1.CPUInstancetype{
 								Guest: uint32(1),
@@ -248,13 +246,11 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				cr := createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachinePreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "preference",
-							Namespace: vm.Namespace,
-						},
+						Name:      "preference",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							CPU: &instancetypev1beta1.CPUPreferences{
-								PreferredCPUTopology: pointer.P(instancetypev1beta1.Sockets),
+								PreferredCPUTopology: new(instancetypev1beta1.Sockets),
 							},
 						},
 					},
@@ -275,16 +271,12 @@ var _ = Describe("ControllerRevision upgrades", func() {
 		}
 
 		instancetypeCR := createControllerRevisionFromObject(&instancetypev1beta1.VirtualMachineClusterInstancetype{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:   vm.Spec.Instancetype.Name,
-				Labels: labels,
-			},
+			Name:   vm.Spec.Instancetype.Name,
+			Labels: labels,
 		})
 		preferenceCR := createControllerRevisionFromObject(&instancetypev1beta1.VirtualMachineClusterPreference{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:   vm.Spec.Preference.Name,
-				Labels: labels,
-			},
+			Name:   vm.Spec.Preference.Name,
+			Labels: labels,
 		})
 		Expect(upgrade.IsObjectLatestVersion(instancetypeCR)).To(BeTrue())
 		Expect(upgrade.IsObjectLatestVersion(preferenceCR)).To(BeTrue())
@@ -351,10 +343,8 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				return createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachineClusterInstancetype{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "instancetype",
-							Namespace: vm.Namespace,
-						},
+						Name:      "instancetype",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 							CPU: instancetypev1beta1.CPUInstancetype{
 								Guest: uint32(1),
@@ -369,13 +359,11 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				return createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachineClusterPreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "preference",
-							Namespace: vm.Namespace,
-						},
+						Name:      "preference",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							CPU: &instancetypev1beta1.CPUPreferences{
-								PreferredCPUTopology: pointer.P(instancetypev1beta1.Sockets),
+								PreferredCPUTopology: new(instancetypev1beta1.Sockets),
 							},
 						},
 					},
@@ -386,10 +374,8 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				return createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachineInstancetype{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "instancetype",
-							Namespace: vm.Namespace,
-						},
+						Name:      "instancetype",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 							CPU: instancetypev1beta1.CPUInstancetype{
 								Guest: uint32(1),
@@ -404,13 +390,11 @@ var _ = Describe("ControllerRevision upgrades", func() {
 			func() *appsv1.ControllerRevision {
 				return createControllerRevisionFromObject(
 					&instancetypev1beta1.VirtualMachinePreference{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:      "preference",
-							Namespace: vm.Namespace,
-						},
+						Name:      "preference",
+						Namespace: vm.Namespace,
 						Spec: instancetypev1beta1.VirtualMachinePreferenceSpec{
 							CPU: &instancetypev1beta1.CPUPreferences{
-								PreferredCPUTopology: pointer.P(instancetypev1beta1.Sockets),
+								PreferredCPUTopology: new(instancetypev1beta1.Sockets),
 							},
 						},
 					},
@@ -431,11 +415,9 @@ var _ = Describe("ControllerRevision upgrades", func() {
 				// Return a minimal VM with updated ResourceVersion
 				// This simulates what a real API server would return
 				return true, &virtv1.VirtualMachine{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            patchAction.GetName(),
-						Namespace:       patchAction.GetNamespace(),
-						ResourceVersion: fmt.Sprintf("%d", resourceVersionCounter),
-					},
+					Name:            patchAction.GetName(),
+					Namespace:       patchAction.GetNamespace(),
+					ResourceVersion: fmt.Sprintf("%d", resourceVersionCounter),
 				}, nil
 			}
 			return false, nil, nil
@@ -444,10 +426,8 @@ var _ = Describe("ControllerRevision upgrades", func() {
 		// Create a ControllerRevision without version label to trigger upgrade
 		instancetypeCR := createControllerRevisionFromObject(
 			&instancetypev1beta1.VirtualMachineClusterInstancetype{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-instancetype",
-					Namespace: vm.Namespace,
-				},
+				Name:      "test-instancetype",
+				Namespace: vm.Namespace,
 				Spec: instancetypev1beta1.VirtualMachineInstancetypeSpec{
 					CPU: instancetypev1beta1.CPUInstancetype{
 						Guest: uint32(2),

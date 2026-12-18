@@ -85,6 +85,9 @@ const (
 	// lookup key in AdditionalProperties
 	AdditionalPropertiesMigrationNetwork = "MigrationNetwork"
 
+	// lookup key in AdditionalProperties: presence means migration network fallback is allowed
+	AdditionalPropertiesAllowMigrationNetworkFallback = "AllowMigrationNetworkFallback"
+
 	// lookup key in AdditionalProperties
 	AdditionalPropertiesCrossClusterMigrationNetwork = "CrossClusterMigrationNetwork"
 
@@ -194,6 +197,15 @@ func GetTargetConfigFromKVWithEnvVarManager(kv *v1.KubeVirt, envVarManager EnvVa
 	if kv.Spec.Configuration.MigrationConfiguration != nil &&
 		kv.Spec.Configuration.MigrationConfiguration.Network != nil {
 		additionalProperties[AdditionalPropertiesMigrationNetwork] = *kv.Spec.Configuration.MigrationConfiguration.Network
+	}
+
+	// virt-handler and the synchronization controllers read allowMigrationNetworkFallback once at
+	// startup. Record it in AdditionalProperties so that flipping it changes the install-strategy
+	// ID and rolls those pods, the same way a migration network change does.
+	if kv.Spec.Configuration.MigrationConfiguration != nil &&
+		kv.Spec.Configuration.MigrationConfiguration.AllowMigrationNetworkFallback != nil &&
+		*kv.Spec.Configuration.MigrationConfiguration.AllowMigrationNetworkFallback {
+		additionalProperties[AdditionalPropertiesAllowMigrationNetworkFallback] = ""
 	}
 
 	// TODO: consider passing in clusterconfig and use it's existing persistent reservation enabled state
@@ -317,8 +329,8 @@ func getTag(parsedImage [][]string, kubeVirtVersion string) string {
 	version := parsedImage[0][3]
 	if version == "" {
 		return "latest"
-	} else if strings.HasPrefix(version, ":") {
-		return strings.TrimPrefix(version, ":")
+	} else if after, ok := strings.CutPrefix(version, ":"); ok {
+		return after
 	} else {
 		// we have a shasum... chances are high that we get the shasums for the other images as well from env vars,
 		// but as a fallback use latest tag
@@ -411,28 +423,26 @@ func GetPassthroughEnvWithEnvVarManager(envVarManager EnvVarManager) map[string]
 
 func newDeploymentConfigWithTag(registry, imagePrefix, tag, namespace, operatorImage, apiImage, controllerImage, handlerImage, launcherImage, exportProxyImage, exportServerImage, synchronizationControllerImage, virtTemplateApiserverImage, virtTemplateControllerImage, gsImage, prHelperImage, sidecarShimImage string, kvSpec, passthroughEnv map[string]string, synchronizationPlacement *v1.ComponentConfig) *KubeVirtDeploymentConfig {
 	c := &KubeVirtDeploymentConfig{
-		Registry:        registry,
-		ImagePrefix:     imagePrefix,
-		KubeVirtVersion: tag,
-		ComponentImages: ComponentImages{
-			VirtOperatorImage:                  operatorImage,
-			VirtApiImage:                       apiImage,
-			VirtControllerImage:                controllerImage,
-			VirtHandlerImage:                   handlerImage,
-			VirtLauncherImage:                  launcherImage,
-			VirtExportProxyImage:               exportProxyImage,
-			VirtExportServerImage:              exportServerImage,
-			VirtSynchronizationControllerImage: synchronizationControllerImage,
-			VirtTemplateApiserverImage:         virtTemplateApiserverImage,
-			VirtTemplateControllerImage:        virtTemplateControllerImage,
-			GsImage:                            gsImage,
-			PrHelperImage:                      prHelperImage,
-			SidecarShimImage:                   sidecarShimImage,
-		},
-		Namespace:                namespace,
-		AdditionalProperties:     kvSpec,
-		PassthroughEnvVars:       passthroughEnv,
-		SynchronizationPlacement: synchronizationPlacement,
+		Registry:                           registry,
+		ImagePrefix:                        imagePrefix,
+		KubeVirtVersion:                    tag,
+		VirtOperatorImage:                  operatorImage,
+		VirtApiImage:                       apiImage,
+		VirtControllerImage:                controllerImage,
+		VirtHandlerImage:                   handlerImage,
+		VirtLauncherImage:                  launcherImage,
+		VirtExportProxyImage:               exportProxyImage,
+		VirtExportServerImage:              exportServerImage,
+		VirtSynchronizationControllerImage: synchronizationControllerImage,
+		VirtTemplateApiserverImage:         virtTemplateApiserverImage,
+		VirtTemplateControllerImage:        virtTemplateControllerImage,
+		GsImage:                            gsImage,
+		PrHelperImage:                      prHelperImage,
+		SidecarShimImage:                   sidecarShimImage,
+		Namespace:                          namespace,
+		AdditionalProperties:               kvSpec,
+		PassthroughEnvVars:                 passthroughEnv,
+		SynchronizationPlacement:           synchronizationPlacement,
 	}
 	c.generateInstallStrategyID()
 	return c
@@ -524,6 +534,19 @@ func (c *KubeVirtDeploymentConfig) GetImageRegistry() string {
 
 func (c *KubeVirtDeploymentConfig) GetImagePrefix() string {
 	return c.ImagePrefix
+}
+
+// GetHandlerImage returns the configured override, or falls back to the
+// registry/prefix/version convention (see AddVersionSeparatorPrefix).
+func (c *KubeVirtDeploymentConfig) GetHandlerImage() string {
+	if c.VirtHandlerImage != "" {
+		return c.VirtHandlerImage
+	}
+	version := c.GetHandlerVersion()
+	if !strings.HasPrefix(version, "{{if") {
+		version = ":" + version
+	}
+	return fmt.Sprintf("%s/%svirt-handler%s", c.GetImageRegistry(), c.GetImagePrefix(), version)
 }
 
 func (c *KubeVirtDeploymentConfig) GetExtraEnv() map[string]string {
@@ -626,9 +649,8 @@ func (c *KubeVirtDeploymentConfig) GetMigrationNetwork() *string {
 	value, enabled := c.AdditionalProperties[AdditionalPropertiesMigrationNetwork]
 	if enabled {
 		return &value
-	} else {
-		return nil
 	}
+	return nil
 }
 
 func (c *KubeVirtDeploymentConfig) GetCrossClusterMigrationNetwork() *string {
@@ -757,10 +779,10 @@ func getStringFromFields(c KubeVirtDeploymentConfig) string {
 }
 
 func fieldsToString(v reflect.Value) string {
-	result := ""
+	var result strings.Builder
 	for i := 0; i < v.NumField(); i++ {
 		fieldName := v.Type().Field(i).Name
-		result += fieldName
+		result.WriteString(fieldName)
 		field := v.Field(i)
 		switch field.Type().Kind() {
 		case reflect.Map:
@@ -779,14 +801,14 @@ func fieldsToString(v reflect.Value) string {
 			for _, name := range names {
 				key := nameKeys[name]
 				val := field.MapIndex(key).String()
-				result += name
-				result += val
+				result.WriteString(name)
+				result.WriteString(val)
 			}
 		case reflect.Struct:
-			result += fieldsToString(field)
+			result.WriteString(fieldsToString(field))
 		case reflect.String:
-			result += field.String()
-		case reflect.Ptr:
+			result.WriteString(field.String())
+		case reflect.Pointer:
 			// Complex nested types (e.g. ComponentConfig → NodePlacement with
 			// maps/slices) are not all handled by this switch; marshal instead.
 			if !field.IsNil() {
@@ -794,19 +816,19 @@ func fieldsToString(v reflect.Value) string {
 				if err != nil {
 					panic(fmt.Sprintf("fieldsToString unable to marshal field %s: %v", fieldName, err))
 				}
-				result += string(b)
+				result.WriteString(string(b))
 			}
 		case reflect.Slice, reflect.Array:
 			b, err := json.Marshal(field.Interface())
 			if err != nil {
 				panic(fmt.Sprintf("fieldsToString unable to marshal field %s: %v", fieldName, err))
 			}
-			result += string(b)
+			result.WriteString(string(b))
 		default:
 			panic(fmt.Sprintf("fieldsToString unable to handle field %s", fieldName))
 		}
 	}
-	return result
+	return result.String()
 }
 
 func (c *KubeVirtDeploymentConfig) GetDeploymentID() string {

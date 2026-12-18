@@ -445,6 +445,7 @@ type KubeVirtMetadata struct {
 	Backup           *BackupMetadata           `xml:"backup,omitempty"`
 	AccessCredential *AccessCredentialMetadata `xml:"accessCredential,omitempty"`
 	MemoryDump       *MemoryDumpMetadata       `xml:"memoryDump,omitempty"`
+	SnapshotOverlay  *SnapshotOverlayMetadata  `xml:"snapshotOverlay,omitempty"`
 }
 
 type AccessCredentialMetadata struct {
@@ -459,6 +460,27 @@ type MemoryDumpMetadata struct {
 	Completed      bool         `xml:"completed,omitempty"`
 	Failed         bool         `xml:"failed,omitempty"`
 	FailureReason  string       `xml:"failureReason,omitempty"`
+}
+
+// SnapshotOverlayPhase is reported as the reason of the OverlaySnapshotActive condition
+type SnapshotOverlayPhase string
+
+const (
+	SnapshotOverlayPreparing  SnapshotOverlayPhase = v1.VirtualMachineInstanceReasonOverlayPreparing
+	SnapshotOverlayReady      SnapshotOverlayPhase = v1.VirtualMachineInstanceReasonOverlaysReady
+	SnapshotOverlayCommitting SnapshotOverlayPhase = v1.VirtualMachineInstanceReasonOverlayCommitting
+	SnapshotOverlayCommitted  SnapshotOverlayPhase = v1.VirtualMachineInstanceReasonOverlayCommitted
+	// the disks are back on their base images, nothing to commit
+	SnapshotOverlaySnapshotFailed SnapshotOverlayPhase = v1.VirtualMachineInstanceReasonOverlaySnapshotFailed
+	// the overlays may still hold writes, so the scratch volume stays
+	SnapshotOverlayCommitFailed SnapshotOverlayPhase = v1.VirtualMachineInstanceReasonOverlayCommitFailed
+)
+
+type SnapshotOverlayMetadata struct {
+	ContentUID    types.UID            `xml:"contentUID,omitempty"`
+	ScratchPVCUID types.UID            `xml:"scratchPVCUID,omitempty"`
+	Phase         SnapshotOverlayPhase `xml:"phase,omitempty"`
+	Message       string               `xml:"message,omitempty"`
 }
 
 type MigrationMetadata struct {
@@ -476,6 +498,7 @@ type BackupMetadata struct {
 	Mode           string       `xml:"mode,omitempty"`
 	SkipQuiesce    bool         `xml:"skipQuiesce,omitempty"`
 	StartTimestamp *metav1.Time `xml:"startTimestamp,omitempty"`
+	JobStarted     bool         `xml:"jobStarted,omitempty"`
 	EndTimestamp   *metav1.Time `xml:"endTimestamp,omitempty"`
 	Completed      bool         `xml:"completed,omitempty"`
 	Failed         bool         `xml:"failed,omitempty"`
@@ -507,6 +530,7 @@ type BackupDisks struct {
 type BackupDisk struct {
 	Name         string         `xml:"name,attr"`
 	Backup       string         `xml:"backup,attr"`
+	BackupMode   string         `xml:"backupmode,attr,omitempty"`
 	Type         string         `xml:"type,attr,omitempty"`
 	Target       *BackupTarget  `xml:"target,omitempty"`
 	Scratch      *BackupScratch `xml:"scratch,omitempty"`
@@ -519,6 +543,27 @@ type BackupTarget struct {
 }
 
 type BackupScratch struct {
+	File string `xml:"file,attr,omitempty"`
+}
+
+// DomainSnapshot mirroring libvirt XML under https://libvirt.org/formatsnapshot.html#snapshot-xml
+type DomainSnapshot struct {
+	XMLName       xml.Name       `xml:"domainsnapshot"`
+	Name          string         `xml:"name"`
+	SnapshotDisks *SnapshotDisks `xml:"disks"`
+}
+
+type SnapshotDisks struct {
+	Disks []SnapshotDisk `xml:"disk"`
+}
+
+type SnapshotDisk struct {
+	Name     string              `xml:"name,attr"`
+	Snapshot string              `xml:"snapshot,attr"`
+	Source   *SnapshotDiskSource `xml:"source,omitempty"`
+}
+
+type SnapshotDiskSource struct {
 	File string `xml:"file,attr,omitempty"`
 }
 
@@ -835,7 +880,7 @@ type IOMMUDriver struct {
 	Accel    string `xml:"accel,attr,omitempty"`
 	ATS      string `xml:"ats,attr,omitempty"`
 	RIL      string `xml:"ril,attr,omitempty"`
-	SSIDSize string `xml:"ssidSize,attr,omitempty"`
+	SSIDSize string `xml:"ssidsize,attr,omitempty"`
 	OAS      string `xml:"oas,attr,omitempty"`
 }
 
@@ -844,6 +889,7 @@ type IOMMUDriver struct {
 // BEGIN Disk -----------------------------
 
 type Disk struct {
+	XMLName            xml.Name      `xml:"disk"`
 	Device             string        `xml:"device,attr"`
 	Snapshot           string        `xml:"snapshot,attr,omitempty"`
 	Type               string        `xml:"type,attr"`
@@ -862,6 +908,11 @@ type Disk struct {
 	FilesystemOverhead *v1.Percent   `xml:"filesystemOverhead,omitempty"`
 	Capacity           *int64        `xml:"capacity,omitempty"`
 	Shareable          *Shareable    `xml:"shareable,omitempty"`
+	Mirror             *DiskMirror   `xml:"mirror,omitempty"`
+}
+
+type DiskMirror struct {
+	Ready string `xml:"ready,attr,omitempty"`
 }
 
 type DiskAuth struct {
@@ -1030,6 +1081,7 @@ type Interface struct {
 	ACPI                *ACPI                  `xml:"acpi,omitempty"`
 	Backend             *InterfaceBackend      `xml:"backend,omitempty"`
 	PortForward         []InterfacePortForward `xml:"portForward,omitempty"`
+	IPs                 []InterfaceIP          `xml:"ip,omitempty"`
 }
 
 type InterfacePortForward struct {
@@ -1049,6 +1101,12 @@ type InterfacePortForwardRange struct {
 type InterfaceBackend struct {
 	Type    string `xml:"type,attr,omitempty"`
 	LogFile string `xml:"logFile,attr,omitempty"`
+}
+
+type InterfaceIP struct {
+	Family  string `xml:"family,attr"`
+	Address string `xml:"address,attr"`
+	Prefix  string `xml:"prefix,attr,omitempty"`
 }
 
 type ACPI struct {
@@ -1182,6 +1240,7 @@ type OS struct {
 	BIOS         *BIOS         `xml:"bios,omitempty"`
 	BootLoader   *Loader       `xml:"loader,omitempty"`
 	NVRam        *NVRam        `xml:"nvram,omitempty"`
+	VarStore     *VarStore     `xml:"varstore,omitempty"`
 	Kernel       string        `xml:"kernel,omitempty"`
 	Initrd       string        `xml:"initrd,omitempty"`
 	KernelArgs   string        `xml:"cmdline,omitempty"`
@@ -1219,6 +1278,11 @@ type NVRam struct {
 	Template string `xml:"template,attr,omitempty"`
 	Format   string `xml:"format,attr,omitempty"`
 	NVRam    string `xml:",chardata"`
+}
+
+type VarStore struct {
+	Path     string `xml:"path,attr,omitempty"`
+	Template string `xml:"template,attr,omitempty"`
 }
 
 type Boot struct {
@@ -1278,6 +1342,7 @@ type Entry struct {
 
 type LaunchSecurity struct {
 	Type                   string `xml:"type,attr"`
+	KernelHashes           string `xml:"kernelHashes,attr,omitempty"`
 	DHCert                 string `xml:"dhCert,omitempty"`
 	Session                string `xml:"session,omitempty"`
 	Cbitpos                string `xml:"cbitpos,omitempty"`

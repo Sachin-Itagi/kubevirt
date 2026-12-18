@@ -79,6 +79,8 @@ const (
 
 	restoreDataVolumeCreateErrorEvent = "RestoreDataVolumeCreateError"
 
+	restoreVMStateNotCapturedEvent = "RestoreVMStateNotCaptured"
+
 	restoreOwnedByVMLabel = "restore.kubevirt.io/owned-by-vm"
 
 	defaultPvcRestorePrefix = "restore"
@@ -629,6 +631,9 @@ func (t *vmRestoreTarget) UpdateRestoreInProgress() error {
 	if t.vm.Status.RestoreInProgress != nil && *t.vm.Status.RestoreInProgress != t.vmRestore.Name {
 		return fmt.Errorf("vm restore %s in progress", *t.vm.Status.RestoreInProgress)
 	}
+	if t.vm.Status.RestoreInProgress == nil && t.vm.Status.BackupInProgress != nil {
+		return fmt.Errorf("vm backup %s in progress", *t.vm.Status.BackupInProgress)
+	}
 
 	vmCopy := t.vm.DeepCopy()
 
@@ -717,64 +722,73 @@ func (t *vmRestoreTarget) reconcileBackendVolume(snapshotVM *snapshotv1.VirtualM
 	}
 
 	backendVolumeName := storageutils.BackendPVCVolumeName(snapshotVM.Name)
-	backendIncludedInSnapshot := false
+	var backupPVCName string
 	for _, vb := range content.Spec.VolumeBackups {
 		if vb.VolumeName == backendVolumeName {
-			backendIncludedInSnapshot = true
+			backupPVCName = vb.PersistentVolumeClaim.Name
 			break
 		}
 	}
 
 	// If the backend volume was not included in the snapshot (e.g., due to missing VolumeSnapshotClass),
 	// skip reconciliation. VM will reuse the existing backend PVC.
-	if !backendIncludedInSnapshot {
+	if backupPVCName == "" {
 		log.Log.Object(t.vmRestore).Warningf("Backend storage volume %s not included in the snapshot, VMState StorageClass might not have snapshot support. A new empty backend storage volume will be created when the VM starts.", backendVolumeName)
+		// A different target VM has no backend PVC to reuse, so it starts with fresh, empty state.
+		if t.vmRestore.Spec.Target.Name != snapshotVM.Name {
+			t.controller.Recorder.Eventf(t.vmRestore, corev1.EventTypeWarning, restoreVMStateNotCapturedEvent,
+				"VirtualMachineState backend volume wasn't included in the snapshot; %s will start with fresh, empty state instead of the original TPM/EFI data", t.vmRestore.Spec.Target.Name)
+		}
 		return true, nil
 	}
 
+	// Prefer the live lookup over the snapshot-recorded name, which may change (for example, after a migration).
+	backendPVCName := backupPVCName
 	volumes, err := storageutils.GetVolumes(snapshotVM, t.controller.Client, storageutils.WithBackendVolume)
-	if err != nil {
-		// Not checking for ErrNoBackendPVC, simply returning
-		// error as backend PVC should exist now
+	switch {
+	case err == nil && len(volumes) > 0:
+		backendPVCName = volumes[0].VolumeSource.PersistentVolumeClaim.ClaimName
+	case err != nil && !storageutils.IsErrNoBackendPVC(err):
 		return false, err
 	}
 
-	isRestorePVCUpdated := false
-	for _, volume := range volumes {
-		pvc, err := t.controller.getPVC(snapshotVM.Namespace, volume.VolumeSource.PersistentVolumeClaim.ClaimName)
-		if err != nil || pvc == nil {
-			return false, err
-		}
-
-		// Step 1: Remove backend label from the original backend PVC
-		updated, err := t.removeBackendLabelFromPVC(pvc, snapshotVM.Name)
-		if err != nil {
-			return false, err
-		}
-
-		// Step 2: Update the restore PVC with backend labels
-		isRestorePVCUpdated, err = t.updateRestorePVCWithBackendLabel(pvc)
-		if err != nil {
-			return false, err
-		}
-
-		isRestorePVCUpdated = updated || isRestorePVCUpdated
+	pvc, err := t.controller.getPVC(snapshotVM.Namespace, backendPVCName)
+	if err != nil {
+		return false, err
 	}
 
-	return isRestorePVCUpdated, nil
+	// Step 1: Remove backend label from the original backend PVC, if it still exists
+	// (it may have been garbage-collected since the snapshot was taken).
+	if pvc != nil {
+		if err := t.removeBackendLabelFromPVC(pvc, snapshotVM.Name); err != nil {
+			return false, err
+		}
+	}
+
+	// The legacy backend label is only needed while the target stays on the implicit API: an in-place
+	// restore, or a different-VM restore with the gate off. A declarative target finds the restored
+	// PVC through virtualMachineState.source instead.
+	if !backendstorage.HasLegacyBackendStorage(snapshotVM) ||
+		(t.vmRestore.Spec.Target.Name != snapshotVM.Name && t.controller.ClusterConfig.DeclarativeVMStateEnabled()) {
+		return true, nil
+	}
+
+	// Step 2: Update the restore PVC with backend labels. The restore is ready only once the
+	// restore PVC carries the label.
+	return t.updateRestorePVCWithBackendLabel(backendVolumeName)
 }
 
-func (t *vmRestoreTarget) removeBackendLabelFromPVC(pvc *corev1.PersistentVolumeClaim, snapshotVMName string) (bool, error) {
+func (t *vmRestoreTarget) removeBackendLabelFromPVC(pvc *corev1.PersistentVolumeClaim, snapshotVMName string) error {
 	if pvc.Labels == nil {
-		return false, nil
+		return nil
 	}
 
 	// Only remove label when the VM name is the same since the backend logic filters by VM name + label
 	if t.vmRestore.Spec.Target.Name == snapshotVMName {
 		for _, vr := range t.vmRestore.Status.Restores {
 			if vr.PersistentVolumeClaimName == pvc.Name {
-				log.Log.Object(t.vmRestore).V(3).Infof("Restore PVC %s updated with backend label", pvc.Name)
-				return true, nil
+				// This is the restore PVC (always the case with the InPlace policy), not the original
+				return nil
 			}
 		}
 
@@ -789,26 +803,32 @@ func (t *vmRestoreTarget) removeBackendLabelFromPVC(pvc *corev1.PersistentVolume
 			patch.WithReplace("/metadata/labels", newLabels),
 		).GeneratePayload()
 		if err != nil {
-			return false, err
+			return err
 		}
 
 		_, err = t.controller.Client.CoreV1().PersistentVolumeClaims(pvc.Namespace).Patch(context.Background(), pvc.Name, types.JSONPatchType, patchBytes, metav1.PatchOptions{})
-		return false, err
+		return err
 	}
 
-	return false, nil
+	return nil
 }
 
-func (t *vmRestoreTarget) updateRestorePVCWithBackendLabel(originalPVC *corev1.PersistentVolumeClaim) (bool, error) {
+func (t *vmRestoreTarget) updateRestorePVCWithBackendLabel(backendVolumeName string) (bool, error) {
 	for _, vr := range t.vmRestore.Status.Restores {
-		if vr.VolumeName == storageutils.BackendPVCVolumeName(t.vmRestore.Spec.Target.Name) {
+		if vr.VolumeName == backendVolumeName {
 			restorePVC, err := t.controller.getPVC(t.vmRestore.Namespace, vr.PersistentVolumeClaimName)
 			if err != nil {
 				return false, err
 			}
 
-			// This means the restore PVC is already updated
-			if restorePVC.Name == originalPVC.Name {
+			if restorePVC == nil {
+				return false, nil
+			}
+
+			// Check the label rather than comparing the restore PVC name against the original:
+			// with the InPlace policy both share the same name from the start, and the restore PVC
+			// is created without the backend label.
+			if restorePVC.Labels[backendstorage.PVCPrefix] == t.vmRestore.Spec.Target.Name {
 				return true, nil
 			}
 
@@ -1013,9 +1033,85 @@ func (t *vmRestoreTarget) generateRestoredVMSpec(snapshotVM *snapshotv1.VirtualM
 
 	newVM.Spec.DataVolumeTemplates = newTemplates
 	newVM.Spec.Template.Spec.Volumes = newVolumes
+	if err := t.restoreVirtualMachineState(newVM, snapshotVM); err != nil {
+		return nil, err
+	}
 	setLastRestoreAnnotation(t.vmRestore, newVM)
 
 	return newVM, nil
+}
+
+// restoreVirtualMachineState points virtualMachineState.source at the PVC the restore just created,
+// upgrading an implicit-API source to the declarative API when restoring to a different VM.
+func (t *vmRestoreTarget) restoreVirtualMachineState(newVM *kubevirtv1.VirtualMachine, snapshotVM *snapshotv1.VirtualMachine) error {
+	vmState := newVM.Spec.Template.Spec.VirtualMachineState
+	legacySource := false
+	if vmState == nil {
+		// A legacy source is upgraded to the declarative API only when restoring to a different VM
+		// and the gate is on. In-place restores reuse their own PVC, and with the gate off the target
+		// stays implicit (setting virtualMachineState would be rejected by VM admission).
+		if newVM.Name == snapshotVM.Name ||
+			!backendstorage.IsBackendStorageNeeded(snapshotVM) ||
+			!t.controller.ClusterConfig.DeclarativeVMStateEnabled() {
+			return nil
+		}
+		vmState = &kubevirtv1.VirtualMachineStateSpec{}
+		newVM.Spec.Template.Spec.VirtualMachineState = vmState
+		legacySource = true
+	}
+	backendVolumeName := storageutils.BackendPVCVolumeName(snapshotVM.Name)
+	for _, vr := range t.vmRestore.Status.Restores {
+		if vr.VolumeName == backendVolumeName {
+			vmState.Source = &kubevirtv1.VirtualMachineStateSource{Name: vr.PersistentVolumeClaimName}
+			// An upgraded legacy source only has source set. If the backend storage class is RWO,
+			// a source-only state can't create a migration target, so also derive a volumeClaimTemplate
+			// from the restored PVC (matching a declarative source created from a template).
+			if legacySource {
+				if err := t.setVMStateTemplateFromPVC(vmState, vr.PersistentVolumeClaimName); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	// The backend volume wasn't captured in the snapshot, so never let a different VM adopt
+	// the original VM's PVC, which would mean two VMs sharing one VirtualMachineState PVC.
+	if newVM.Name != snapshotVM.Name {
+		vmState.Source = nil
+		if legacySource {
+			// Nothing captured to adopt: drop back to the implicit API, starting with fresh state.
+			newVM.Spec.Template.Spec.VirtualMachineState = nil
+		} else if vmState.VolumeClaimTemplate == nil {
+			return fmt.Errorf("cannot restore virtualMachineState to a different VM: backend volume wasn't included in the snapshot and no volumeClaimTemplate is set")
+		}
+		t.controller.Recorder.Eventf(t.vmRestore, corev1.EventTypeWarning, restoreVMStateNotCapturedEvent,
+			"VirtualMachineState backend volume wasn't included in the snapshot; %s will start with fresh, empty state instead of the original TPM/EFI data", newVM.Name)
+	}
+	return nil
+}
+
+// setVMStateTemplateFromPVC derives a volumeClaimTemplate from the restored backend PVC so a VM whose
+// virtualMachineState is referenced through source only can still create an RWO migration target.
+func (t *vmRestoreTarget) setVMStateTemplateFromPVC(vmState *kubevirtv1.VirtualMachineStateSpec, pvcName string) error {
+	if vmState.VolumeClaimTemplate != nil {
+		return nil
+	}
+	pvc, err := t.controller.getPVC(t.vmRestore.Namespace, pvcName)
+	if err != nil {
+		return err
+	}
+	if pvc == nil {
+		return nil
+	}
+	vmState.VolumeClaimTemplate = &corev1.PersistentVolumeClaimTemplate{
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      pvc.Spec.AccessModes,
+			Resources:        pvc.Spec.Resources,
+			StorageClassName: pvc.Spec.StorageClassName,
+			VolumeMode:       pvc.Spec.VolumeMode,
+		},
+	}
+	return nil
 }
 
 func (t *vmRestoreTarget) reconcileSpec(restoredVM *kubevirtv1.VirtualMachine) (bool, error) {
@@ -1360,6 +1456,10 @@ func (ctrl *VMRestoreController) deleteObsoleteBackendPVC(vmRestore *snapshotv1.
 			return err
 		}
 		for _, pvc := range pvcs.Items {
+			// A source-adopted PVC may not have been created by Kubevirt, so don't delete it.
+			if !backendstorage.IsControllerOwnedPVC(&pvc) {
+				continue
+			}
 			err = ctrl.Client.CoreV1().PersistentVolumeClaims(pvc.Namespace).Delete(context.Background(), pvc.Name, metav1.DeleteOptions{})
 			if err != nil {
 				return err
@@ -1644,6 +1744,17 @@ func CreateRestorePVCDef(restorePVCName string, volumeSnapshot *vsv1.VolumeSnaps
 	return pvc, nil
 }
 
+func CreateRestorePVCDefForExport(restorePVCName string, volumeSnapshot *vsv1.VolumeSnapshot, volumeBackup *snapshotv1.VolumeBackup) (*corev1.PersistentVolumeClaim, error) {
+	pvc, err := CreateRestorePVCDef(restorePVCName, volumeSnapshot, volumeBackup)
+	if err != nil {
+		return nil, err
+	}
+
+	pvc.Labels = getFilteredLabels(pvc.Labels)
+	delete(pvc.Labels, backendstorage.VMStateOwnerLabel)
+	return pvc, nil
+}
+
 func getRestoreAnnotationValue(restore *snapshotv1.VirtualMachineRestore) string {
 	return fmt.Sprintf("%s-%s", restore.Name, restore.UID)
 }
@@ -1660,9 +1771,8 @@ func setLastRestoreAnnotation(restore *snapshotv1.VirtualMachineRestore, obj met
 }
 
 func getFilteredLabels(labels map[string]string) map[string]string {
-	excludedKey := backendstorage.PVCPrefix
 	excludedMap := map[string]struct{}{
-		excludedKey: {},
+		backendstorage.PVCPrefix: {},
 	}
 
 	filteredLabels := make(map[string]string)

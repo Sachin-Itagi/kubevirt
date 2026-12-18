@@ -50,6 +50,7 @@ import (
 	"kubevirt.io/kubevirt/pkg/hypervisor"
 	"kubevirt.io/kubevirt/pkg/hypervisor/kvm"
 	"kubevirt.io/kubevirt/pkg/libvmi"
+	"kubevirt.io/kubevirt/pkg/libvmi/cloudinit"
 	"kubevirt.io/kubevirt/pkg/pointer"
 	hw_utils "kubevirt.io/kubevirt/pkg/util/hardware"
 	"kubevirt.io/kubevirt/pkg/virt-config/featuregate"
@@ -140,7 +141,7 @@ var _ = Describe("[sig-compute]Configurations", decorators.SigCompute, func() {
 				By("Creating a VMI with no disk and an explicit network interface")
 				vmi := libvmi.New(
 					libvmi.WithNetwork(v1.DefaultPodNetwork()),
-					libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+					libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 					libvmi.WithLogSerialConsole(true),
 				)
 				vmi.Spec.Domain.Resources = v1.ResourceRequirements{
@@ -171,7 +172,7 @@ var _ = Describe("[sig-compute]Configurations", decorators.SigCompute, func() {
 			It("[test_id:5266]should boot to NIC rom if a boot order was set on a network interface", func() {
 				By("Enabling network boot")
 				var bootOrder uint = 1
-				interfaceDeviceWithMasqueradeBinding := libvmi.InterfaceDeviceWithMasqueradeBinding()
+				interfaceDeviceWithMasqueradeBinding := libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())
 				interfaceDeviceWithMasqueradeBinding.BootOrder = &bootOrder
 
 				By("Creating a VMI with no disk and an explicit network interface")
@@ -289,9 +290,12 @@ var _ = Describe("[sig-compute]Configurations", decorators.SigCompute, func() {
 			fedoraWithUefi := libvmifact.NewFedora(
 				libvmi.WithMemoryRequest("1Gi"),
 				libvmi.WithUefi(withSecureBoot),
-				libvmi.WithInterface(libvmi.InterfaceDeviceWithMasqueradeBinding()),
+				libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
 				libvmi.WithNetwork(v1.DefaultPodNetwork()),
 			)
+			if withSecureBoot && testsuite.Arch == testsuite.ArchAMD64 {
+				libvmi.WithSMM()(fedoraWithUefi)
+			}
 			By("Starting the VirtualMachineInstance")
 			fedoraWithUefi = libvmops.RunVMIAndExpectLaunch(fedoraWithUefi, flags.StartupTimeoutSecondsHuge())
 			Expect(console.LoginToFedora(fedoraWithUefi)).To(Succeed())
@@ -310,6 +314,95 @@ var _ = Describe("[sig-compute]Configurations", decorators.SigCompute, func() {
 			Entry("[test_id:4437]should enable EFI secure boot", Serial, true, "SecureBoot enabled", false),
 			Entry("should enable EFI secure boot with firmware auto-selection", Serial, true, "SecureBoot enabled", true),
 		)
+
+		// Ubuntu 24.04 is used as a container disk for CI convenience; any bootable
+		// ARM64 disk with a valid Secure Boot chain would work.
+		// TODO: Switch to quay.io/containerdisks/fedora:45 once Fedora 45 ships
+		// with a properly signed aarch64 Secure Boot chain. Fedora 44's
+		// fbaa64.efi (fallback) is signed with a test certificate, causing a
+		// Security Violation on first boot. See:
+		// https://www.jcline.org/blog/fedora/2026/04/01/fedora-aarch64-secureboot.html
+		Context("ARM64 EFI secure boot", Serial, decorators.WgArm64, decorators.RequiresARM64, decorators.RequiresARM64SecureBoot, func() {
+			var (
+				vm  *v1.VirtualMachine
+				vmi *v1.VirtualMachineInstance
+			)
+
+			BeforeEach(func() {
+				kvconfig.EnableFeatureGate(featuregate.ARM64SecureBoot)
+				kvconfig.EnableFeatureGate(featuregate.FirmwareAutoSelection)
+
+				vmi = libvmi.New(
+					libvmi.WithContainerDisk("disk0", cd.ContainerDiskFromRegistryFor("quay.io/containerdisks", cd.ContainerDiskUbuntu)),
+					libvmi.WithMemoryRequest("1Gi"),
+					libvmi.WithRng(),
+					libvmi.WithArchitecture("arm64"),
+					libvmi.WithUefi(true),
+					libvmi.WithInterface(libvmi.NewInterface(v1.DefaultPodNetwork().Name, libvmi.WithMasqueradeBinding())),
+					libvmi.WithNetwork(v1.DefaultPodNetwork()),
+					libvmi.WithCloudInitNoCloud(cloudinit.WithNoCloudUserData(`#cloud-config
+disable_root: false
+chpasswd:
+  expire: false
+  users:
+    - name: root
+      password: kubevirt
+      type: text
+`)),
+				)
+			})
+
+			createVM := func() {
+				GinkgoHelper()
+				vm = libvmi.NewVirtualMachine(vmi, libvmi.WithRunStrategy(v1.RunStrategyHalted))
+				var err error
+				vm, err = virtClient.VirtualMachine(testsuite.GetTestNamespace(vm)).Create(context.Background(), vm, metav1.CreateOptions{})
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			startAndCheckSecureBoot := func() {
+				GinkgoHelper()
+				By("Starting the VM and logging into Ubuntu")
+				vm = libvmops.StartVirtualMachine(vm)
+				var err error
+				vmi, err = virtClient.VirtualMachineInstance(vm.Namespace).Get(context.Background(), vm.Name, metav1.GetOptions{})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(console.ExpectBatch(vmi, []expect.Batcher{
+					&expect.BSnd{S: "\n"},
+					&expect.BCas{C: []expect.Caser{
+						&expect.Case{R: regexp.MustCompile(`(?m)^\S+ login: `), S: "root\n", T: expect.Next(), Rt: 10},
+						&expect.Case{R: regexp.MustCompile(`Password:`), S: "kubevirt\n", T: expect.Next(), Rt: 10},
+						&expect.Case{R: regexp.MustCompile(`root@[^:]+:[^\r\n]*# `), T: expect.OK()},
+					}},
+				}, 5*time.Minute)).To(Succeed())
+				Expect(console.RunCommand(vmi, "stty cols 500 rows 500", 10*time.Second)).To(Succeed())
+
+				By("Checking that Secure Boot is enabled in the guest")
+				Expect(console.SafeExpectBatch(vmi, []expect.Batcher{
+					&expect.BSnd{S: "mokutil --sb-state\n"},
+					&expect.BExp{R: console.RetValue("SecureBoot enabled")},
+				}, 10)).To(Succeed())
+			}
+
+			It("should enable Secure Boot in the guest", func() {
+				createVM()
+				startAndCheckSecureBoot()
+			})
+
+			It("should persist firmware variables across VM restarts", decorators.RequiresRWOFsVMStateStorageClass, func() {
+				vmi.Spec.Domain.Firmware.Bootloader.EFI.Persistent = pointer.P(true)
+				createVM()
+				startAndCheckSecureBoot()
+				libvmops.WriteEFITestVariable(vmi)
+				previousUID := vmi.UID
+
+				By("Replacing the VMI and virt-launcher pod by stopping and starting the VM")
+				vm = libvmops.StopVirtualMachine(vm)
+				startAndCheckSecureBoot()
+				Expect(vmi.UID).ToNot(Equal(previousUID))
+				libvmops.CheckEFITestVariable(vmi)
+			})
+		})
 
 		Context("[rfe_id:609][crit:medium][vendor:cnv-qe@redhat.com][level:component]Support memory over commitment test", func() {
 			It("[test_id:732]Check Free memory on the VMI", func() {
@@ -897,24 +990,13 @@ var _ = Describe("[sig-compute]Configurations", decorators.SigCompute, func() {
 
 		When("a ResourceQuota with memory and cpu limits is associated to the creation namespace", func() {
 			It("[test_id:11214]should set cpu and memory limit in the virt-launcher pod", func() {
-				vmiRequest := resource.MustParse("256Mi")
 				vmi := libvmifact.NewAlpine(
-					libvmi.WithMemoryRequest(vmiRequest.String()),
+					libvmi.WithMemoryRequest("256Mi"),
 					libvmi.WithCPUCount(1, 1, 1),
 				)
-
-				vmiPodRequest := hypervisor.NewLauncherHypervisorResources(v1.KvmHypervisorName).GetMemoryOverhead(vmi, runtime.GOARCH, nil)
-				vmiPodRequest.Add(vmiRequest)
-				value := int64(float64(vmiPodRequest.Value()) * services.DefaultMemoryLimitOverheadRatio)
-
-				expectedLauncherMemLimits := resource.NewQuantity(value, vmiPodRequest.Format)
 				expectedLauncherCPULimits := resource.MustParse("1")
 
-				// Add a delta to not saturate the rq
-				rqLimit := expectedLauncherMemLimits.DeepCopy()
-				delta := resource.MustParse("100Mi")
-				rqLimit.Add(delta)
-				By("Creating a Resource Quota with memory limits")
+				By("Creating a ResourceQuota with CPU and memory limits")
 				rq := &k8sv1.ResourceQuota{
 					ObjectMeta: metav1.ObjectMeta{
 						Namespace:    testsuite.GetTestNamespace(nil),
@@ -922,7 +1004,8 @@ var _ = Describe("[sig-compute]Configurations", decorators.SigCompute, func() {
 					},
 					Spec: k8sv1.ResourceQuotaSpec{
 						Hard: k8sv1.ResourceList{
-							k8sv1.ResourceLimitsMemory: resource.MustParse(rqLimit.String()),
+							// Leave room for the whole launcher pod, including memory overhead and support containers.
+							k8sv1.ResourceLimitsMemory: resource.MustParse("2Gi"),
 							k8sv1.ResourceLimitsCPU:    resource.MustParse("1500m"),
 						},
 					},
@@ -937,9 +1020,11 @@ var _ = Describe("[sig-compute]Configurations", decorators.SigCompute, func() {
 				readyPod, err := libpod.GetPodByVirtualMachineInstance(runningVMI, testsuite.GetTestNamespace(vmi))
 				Expect(err).ToNot(HaveOccurred())
 				computeContainer := libpod.LookupComputeContainer(readyPod)
-				memLimits, exists := computeContainer.Resources.Limits[k8sv1.ResourceMemory]
+				memoryRequest := computeContainer.Resources.Requests.Memory()
+				expectedMemoryLimit := int64(float64(memoryRequest.Value()) * services.DefaultMemoryLimitOverheadRatio)
+				memoryLimit, exists := computeContainer.Resources.Limits[k8sv1.ResourceMemory]
 				Expect(exists).To(BeTrue(), "expected memory limits set on the compute container")
-				Expect(memLimits.Value()).To(BeEquivalentTo(expectedLauncherMemLimits.Value()))
+				Expect(memoryLimit.Value()).To(Equal(expectedMemoryLimit))
 				cpuLimits, exists := computeContainer.Resources.Limits[k8sv1.ResourceCPU]
 				Expect(exists).To(BeTrue(), "expected cpu limits set on the compute container")
 				Expect(cpuLimits.Value()).To(BeEquivalentTo(expectedLauncherCPULimits.Value()))

@@ -432,6 +432,13 @@ image_push(
 )
 
 image_push(
+    name = "push-memlock-plugin",
+    image = "//cmd/memlock-plugin:memlock-plugin-image",
+    registry = "quay.io",
+    repository = "kubevirt/memlock-plugin",
+)
+
+image_push(
     name = "push-test-launcher-hook-sidecar",
     testonly = True,
     image = "//cmd/plugin-sidecars/test-launcher-hook:test-launcher-hook-sidecar-image",

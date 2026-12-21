@@ -1,0 +1,65 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("@rules_pkg//:pkg.bzl", "pkg_tar")
+load("//bazel:image.bzl", "kubevirt_image")
+
+go_library(
+    name = "go_default_library",
+    srcs = ["main.go"],
+    importpath = "kubevirt.io/kubevirt/cmd/memlock-plugin",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//pkg/hooks/plugins/v1alpha1:go_default_library",
+        "//pkg/hypervisor/common:go_default_library",
+        "//pkg/util/net/grpc:go_default_library",
+        "//vendor/github.com/mitchellh/go-ps:go_default_library",
+        "//vendor/google.golang.org/grpc:go_default_library",
+        "//vendor/google.golang.org/grpc/codes:go_default_library",
+        "//vendor/google.golang.org/grpc/status:go_default_library",
+    ],
+)
+
+go_binary(
+    name = "memlock-plugin",
+    embed = [":go_default_library"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "go_default_test",
+    srcs = [
+        "memlock_plugin_suite_test.go",
+        "memlock_plugin_test.go",
+    ],
+    embed = [":go_default_library"],
+    race = "on",
+    deps = [
+        "//pkg/hooks/plugins/v1alpha1:go_default_library",
+        "//pkg/hypervisor/common:go_default_library",
+        "//staging/src/kubevirt.io/client-go/testutils:go_default_library",
+        "//vendor/github.com/mitchellh/go-ps:go_default_library",
+        "//vendor/github.com/onsi/ginkgo/v2:go_default_library",
+        "//vendor/github.com/onsi/gomega:go_default_library",
+        "//vendor/google.golang.org/grpc/codes:go_default_library",
+        "//vendor/google.golang.org/grpc/status:go_default_library",
+    ],
+)
+
+pkg_tar(
+    name = "memlock-plugin-tar",
+    srcs = [":memlock-plugin"],
+    package_dir = "/usr/bin",
+)
+
+# The plugin has to run as root: it calls prlimit(2) on the virtqemud of another user.
+kubevirt_image(
+    name = "memlock-plugin-image",
+    base = select({
+        "@io_bazel_rules_go//go/platform:linux_arm64": "@go_image_base_aarch64",
+        "@io_bazel_rules_go//go/platform:linux_s390x": "@go_image_base_s390x",
+        "//conditions:default": "@go_image_base",
+    }),
+    entrypoint = ["/usr/bin/memlock-plugin"],
+    tars = [":memlock-plugin-tar"],
+    user = "0",
+    visibility = ["//visibility:public"],
+)

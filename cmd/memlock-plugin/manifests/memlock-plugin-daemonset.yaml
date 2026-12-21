@@ -1,0 +1,48 @@
+# Runs the memlock node hook plugin on every ppc64le node.
+#
+# The plugin raises RLIMIT_MEMLOCK of the VMI's virtqemud to unlimited, so that
+# libvirt can set the limit it always computes for ppc64 KVM guests on the QEMU
+# child without CAP_SYS_RESOURCE.
+#
+# Requirements:
+#  - hostPID, to find the virt-launcher and virtqemud processes of the node
+#  - a privileged container, for prlimit(2) on a process of another user
+#  - the socket directory below is under /var/run/kubevirt-private, which
+#    virt-handler already mounts from the host at the same path
+#
+# Apply this before the Plugin object: with failureStrategy: Fail, a missing
+# socket blocks the start of every matching VMI.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ppc64le-memlock
+  namespace: kubevirt
+spec:
+  selector:
+    matchLabels:
+      app: ppc64le-memlock
+  template:
+    metadata:
+      labels:
+        app: ppc64le-memlock
+    spec:
+      hostPID: true
+      nodeSelector:
+        kubernetes.io/arch: ppc64le
+      tolerations:
+      - operator: Exists
+      containers:
+      - name: plugin
+        image: icr.io/osv-dev/sachinitagi/memlock-plugin:v1
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          privileged: true
+          runAsUser: 0
+        volumeMounts:
+        - name: plugin-dir
+          mountPath: /var/run/kubevirt-private/ppc64le-memlock
+      volumes:
+      - name: plugin-dir
+        hostPath:
+          path: /var/run/kubevirt-private/ppc64le-memlock
+          type: DirectoryOrCreate

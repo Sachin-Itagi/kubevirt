@@ -1,0 +1,13 @@
+# Registers the memlock node hook plugin. Requires the Plugins feature gate and
+# the ppc64le-memlock DaemonSet to be running (see memlock-plugin-daemonset.yaml).
+apiVersion: plugin.kubevirt.io/v1alpha1
+kind: Plugin
+metadata:
+  name: ppc64le-memlock
+spec:
+  condition: 'vmi.Spec.Architecture == "ppc64le"'
+  failureStrategy: Fail
+  nodeHooks:
+  - socket: /var/run/kubevirt-private/ppc64le-memlock/hook.sock
+    permittedHooks: [PreVMStart, PreMigrationTarget]
+    timeout: 10s

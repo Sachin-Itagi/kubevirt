@@ -29,6 +29,7 @@ other_images_default="
     //cmd/libguestfs:libguestfs-tools-image
     //cmd/test-helpers:test-helpers-image
     //cmd/example-node-hook-plugin:example-node-hook-plugin-image
+    //cmd/memlock-plugin:memlock-plugin-image
     //containerimages:alpine-container-disk-image
     //containerimages:alpine-with-test-tooling
     //containerimages:fedora-with-test-tooling
